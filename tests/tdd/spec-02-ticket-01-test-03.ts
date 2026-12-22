@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createOrders, createPricing } from "../../src/modules/ordering/index";
+import { createPayments } from "../../src/modules/payments/index";
 import { createOperations } from "../../src/app/operations/index";
 
 const FIXED_NOW = new Date("2026-04-01T08:00:00.000Z");
@@ -102,11 +103,44 @@ class FakeCustomers {
     }
     return { phone, phoneE164: phone };
   }
+
+  async resolveByTelegramUser(_telegramUserId: string) {
+    return null;
+  }
+}
+
+class FakePaymentsRepository {
+  invoices = new Map<string, any>();
+
+  async insertInvoice(invoice: any) {
+    this.invoices.set(invoice.id, structuredClone(invoice));
+  }
+
+  async getInvoiceForTarget(target: any) {
+    for (const invoice of this.invoices.values()) {
+      if (invoice.purpose === target.purpose && invoice.orderId === target.orderId) {
+        return structuredClone(invoice);
+      }
+    }
+    return null;
+  }
+
+  async findInvoiceByPayload(payload: string) {
+    for (const invoice of this.invoices.values()) {
+      if (invoice.payload === payload) return structuredClone(invoice);
+    }
+    return null;
+  }
+
+  async findApplied() {
+    return null;
+  }
 }
 
 class FakeGateway {
   messages: Array<{ kind: "send" | "edit"; chatId: string; text: string; replyMarkup?: any }> = [];
   callbackAnswers: any[] = [];
+  invoiceLinks: any[] = [];
 
   async sendMessage(input: any) {
     this.messages.push({
@@ -135,8 +169,9 @@ class FakeGateway {
     throw new Error("not used in spec-02-ticket-01 red test");
   }
 
-  async createInvoiceLink(_input: any) {
-    throw new Error("not used in spec-02-ticket-01 red test");
+  async createInvoiceLink(input: any) {
+    this.invoiceLinks.push(structuredClone(input));
+    return `https://t.me/$invoice-${this.invoiceLinks.length}`;
   }
 
   async answerPreCheckoutQuery(_input: any) {
@@ -170,6 +205,7 @@ class FakeScheduler {
 
 function createWorld() {
   const repository = new FakeOrdersRepository();
+  const paymentsRepository = new FakePaymentsRepository();
   const conversations = new FakeConversationStore();
   const customers = new FakeCustomers();
   const gateway = new FakeGateway();
@@ -177,7 +213,7 @@ function createWorld() {
   const clock = { now: () => FIXED_NOW };
   let nextId = 0;
   const idSource = { next: () => `00000000-0000-4000-8000-${String(++nextId).padStart(12, "0")}` };
-  return { repository, conversations, customers, gateway, scheduler, clock, idSource, updateId: 0 };
+  return { repository, paymentsRepository, conversations, customers, gateway, scheduler, clock, idSource, updateId: 0 };
 }
 
 function createRuntime(world: ReturnType<typeof createWorld>) {
@@ -188,12 +224,16 @@ function createRuntime(world: ReturnType<typeof createWorld>) {
     clock: world.clock,
     idSource: world.idSource,
   });
+  const payments = createPayments({
+    repository: world.paymentsRepository,
+    clock: world.clock,
+  });
 
   const scope = {
     customers: world.customers,
     conversations: world.conversations,
     orders,
-    payments: {},
+    payments,
     deliverables: {},
     revisions: {},
     managerAuth: {},
