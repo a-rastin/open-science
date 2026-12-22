@@ -1,1 +1,380 @@
 # System Architecture
+
+## 1. Purpose and vocabulary
+
+This document defines the system architecture of **Open Science** for version 1. It sits between the
+[User Requirements](user-requirements.md), the [Glossary](glossary.md), and accepted ADRs on one side,
+and the [System Design](system-design.md), specifications, and tickets on the other. It fixes:
+
+- the system edge and the governing decisions that shape every module,
+- the subsystem and module decomposition,
+- which module owns which information and invariant,
+- the end-to-end behavior across modules,
+- failure and availability expectations,
+- system-wide constraints,
+- and the responsibility map from requirements to architecture.
+
+Technical choices inside a module (framework, schema, HTML rendering, route layout, deployment files)
+belong to System Design. The vocabulary of the [Glossary](glossary.md) is authoritative; this document
+does not redefine its terms. In particular: **Customer** is identified by a verified mobile phone
+number (ADR-001), an **Order** is the single engagement with one price, one Deadline and one lifecycle,
+**Payment** is a successful Stars transfer labelled with its purpose, **Deliverable** is a versioned
+package of the four output files, **Revision** is a formal change request with a fixed turnaround,
+and **Manager** is the single operator role.
+
+Terms used in the architecture language follow `codebase-design`: a **module** is anything with an
+interface and an implementation; a **seam** is where a module's interface lives; an **adapter** is a
+concrete fulfillment of an interface at a seam. Subsystems are coarse groupings of modules, not
+separate deployables.
+
+## 2. System boundary and governing decisions
+
+### 2.1 System edge
+
+Inside the system:
+
+- one TypeScript application process running on a single VPS, containing the Telegram webhook
+  receiver, the Manager dashboard, the in-process job scheduler, and all business modules;
+- one PostgreSQL database on the same VPS, which is the system of record for all business state,
+  metadata, job records, and Manager sessions/auth challenges;
+- a reverse proxy in front of the process that terminates TLS for a domain and exposes only two
+  authenticated or verified entry paths: the Telegram webhook and the Manager dashboard.
+
+Outside the system, reached through explicit seams:
+
+- **Telegram Bot API** for updates, messages, documents, Stars invoices, pre-checkout answers, and
+  refunds;
+- **Telegram cloud storage** for the actual bytes of Deliverable packages and Revision Request
+  `.docx` files; the system stores only file references and metadata;
+- the **Telegram Channel**, **Telegram Support Account**, and **Email support** are human-operated
+  channels. The system only shows configured links/addresses in the bot. It does not ingest,
+  synchronize, or automate conversations or posts on those channels.
+
+External prerequisites are therefore: a domain with a valid TLS certificate, a Telegram bot token,
+Stars enabled for the bot, a pre-registered Manager Telegram identity, a private Telegram destination
+chat for uploaded Deliverable files, and a PostgreSQL instance.
+
+### 2.2 Governing decisions
+
+| # | Decision | Consequence |
+|---|----------|-------------|
+| D1 | **Single-process modular monolith** on one VPS: webhook, dashboard, scheduler, and all modules share one process and one codebase. | Simple deployment and shared transactions; v1 assumes a single running instance. Modules still meet only at explicit interfaces. |
+| D2 | **PostgreSQL** is the single system of record. | Strong transactions and concurrency for payments, lifecycle transitions and jobs; operations must run and back up PostgreSQL. |
+| D3 | **Telegram webhook over HTTPS** behind a reverse proxy on a domain; the dashboard is served on the same TLS edge. | Lower latency and resource use than polling; requires domain, certificate, reverse proxy, and webhook secret validation. |
+| D4 | **Manager authentication by one-time link/code sent through the bot** to a pre-registered Telegram identity, followed by a dashboard session. | No password storage or reset flow, no Login Widget dependency; login depends on Telegram availability. |
+| D5 | **Files live in Telegram, not on the VPS.** Manager uploads `proposal.zip` in the dashboard; the process streams it to the private Telegram destination chat, records the resulting file reference, and discards bytes. Customer `.docx` Revision files arrive at the bot, are recorded by reference, and are forwarded to the Manager's Telegram chat. | No durable blob store or file backup on the VPS; subject to Telegram Bot API file limits; metadata must point at Telegram messages that are never deleted. |
+| D6 | **Durable in-process scheduling**: scheduled work is persisted as job records in PostgreSQL and executed by an in-process scheduler with idempotent handlers. | Restart-safe work without external cron/queue; requires single-instance discipline and idempotency. |
+| D7 | **Customer identity is the verified mobile phone** normalized to E.164, per [ADR-001](ADR/ADR-001.md); Telegram account and chat are contact channels. | No Order can exist before phone verification; changing phone creates a new Customer. |
+
+## 3. Subsystem decomposition
+
+```
+        Telegram Bot API / Stars                 Manager browser
+                 |  HTTPS webhook + secret           |  HTTPS dashboard session
+                 v                                   v
+        +-------------------- one process on one VPS --------------------+
+        |  Telegram Surface      Manager Console       Scheduling &     |
+        |  (entry)               (entry + auth)        Notifications    |
+        |                                                                |
+        |  Ordering   Payments   Deliverables   Revisions                |
+        |                                                                |
+        |  Platform adapters: Telegram Gateway, PostgreSQL, Clock, HTTP  |
+        +----------------------------------------------------------------+
+                                  |
+                                  v
+                          PostgreSQL (system of record)
+                                  |
+                      Telegram (external file storage)
+```
+
+| Subsystem | Role | Contains |
+|-----------|------|----------|
+| **Telegram Surface** | Entry module for everything a Customer does in the bot, including identity verification, menu navigation, conversation flow, and inbound file handling. | Customer Registry, Shop & Order Conversation, Bot Webhook Receiver |
+| **Manager Console** | Entry module for the Manager: authentication, dashboard views, and Manager actions that call business modules. | Manager Authentication, Manager Dashboard |
+| **Ordering** | Owns the Order aggregate, its lifecycle, editable Title rule, active-order slot, pricing policy and Deadlines. | Pricing, Orders |
+| **Payments** | Owns Stars invoicing, verified settlement, Payment records, purpose labels, idempotency and recorded refunds. | Payments |
+| **Deliverables** | Owns Deliverable versions, package validation, Telegram file references, upload relay, and customer delivery of packages. | Deliverables |
+| **Revisions** | Owns Revision Requests, Revision Window evaluation, Free Revision Entitlement, Revision Fee decision, and revision turnaround. | Revisions |
+| **Scheduling & Notifications** | Owns durable jobs, time-based checks, and outbound Persian notifications to Customers. | Job Scheduler, Notifications |
+| **Platform** | Driven adapters and cross-cutting seams shared by modules; owns no business rules. | Telegram Gateway, PostgreSQL persistence adapters, Clock, ID/one-time-code source, HTTP edge |
+
+Dependency direction is inward: entry modules (Telegram Surface, Manager Console) and Scheduling call
+business modules (Ordering, Payments, Deliverables, Revisions); business modules do not call entry
+modules and do not depend on Telegram or HTTP directly; they use Platform seams where external effects
+are needed. Scheduling and Notifications reach the Customer only through the Telegram Gateway seam.
+
+## 4. Subsystems and modules
+
+### Telegram Surface
+
+- **Bot Webhook Receiver** — verifies the Telegram webhook secret, accepts updates, deduplicates by
+  update id, and maps each update to a module operation. It acknowledges updates only after durable
+  handling so Telegram retries can cover transient failures. Seam: Telegram Gateway adapter (production
+  and test fake).
+- **Customer Registry** — owns Customer records, verified phone number (E.164), and Telegram chat/user
+  bindings. Its interface exposes verifying a phone from Telegram contact sharing and resolving the
+  Customer for a chat; it enforces that no Order operation is available to an unverified chat. It is the
+  only module that applies ADR-001.
+- **Shop & Order Conversation** — renders the Persian bot menus `فروشگاه`، `سفارش‌های من`،
+  `پشتیبانی`، `اطلاعات کاربری`; drives the Proposal Writing intake (declaration acceptance,
+  University, Degree, Major, Title, Rush Order) and Title edits; shows Order state and Payment
+  information; handles support/channel/email link display. It owns conversation step state, validates
+  input shape, and calls Ordering/Payments/Revisions interfaces. Business invariants remain in the owning
+  modules.
+- **Revision File Intake** — part of the bot update handling for Submitted Revision Requests: accepts
+  free text and/or a single `.docx` document, stores the Telegram reference through Revisions, and
+  triggers forwarding of the document to the Manager chat.
+
+### Manager Console
+
+- **Manager Authentication** — owns the pre-registered Manager Telegram identity, short-lived
+  single-use login challenges, and dashboard sessions. Interface: request login (sends a one-time
+  link/code through the bot), verify it, authenticate a request, log out. No password login and no
+  general multi-user account model in v1.
+- **Manager Dashboard** — Persian dashboard pages for the Manager: Orders awaiting acceptance, active
+  Orders and Deadlines, Deliverable uploads, Revision Requests, and Payment state. Every action calls
+  the corresponding business module; the dashboard holds no business rules and never writes module
+  tables directly.
+
+### Ordering
+
+- **Pricing** — deep policy module that turns Service, Degree and Rush Order into a whole-Star quote and
+  split. Interface: quote calculation plus the constants it owns; callers never re-derive prices. It owns
+  the invariants base 800 Stars (دکتری حرفه‌ای), base 1000 Stars (دکتری تخصصی بالینی), +150 Stars for a
+  Rush Order, and Deposit/Final Payment each being exactly half the total.
+- **Orders** — owns the Order aggregate: Customer, Service, University, Degree, Major, Rush Order flag,
+  fixed quote, Title, lifecycle state, Deadline, and revision-ready flag. Its interface exposes guarded
+  operations for creating/advancing an Order: create Draft, update Title while permitted, record Deposit
+  settlement (Draft → Awaiting Acceptance), accept (Awaiting Acceptance → In Progress, fixing the
+  Deadline), attach Deliverable readiness (In Progress → Awaiting Final Payment), record Final Payment
+  (Awaiting Final Payment → Delivered), enter revision (Delivered → In Revision), complete revision
+  (In Revision → Delivered), and cancel. It enforces one Active Order per Customer (an Order that is
+  neither Delivered nor Cancelled), that Title is editable only until acceptance, and that transitions
+  occur only from their valid source states. It depends on Pricing and the persistence seam; it accepts
+  Clock as a dependency for Deadlines.
+
+### Payments
+
+- **Payments** — owns Payment records and their purpose labels (Deposit, Final Payment, Revision Fee),
+  Stars invoice creation, correlation with Telegram payment identifiers, idempotent settlement, and
+  refund recording on the same Payment. Interface: start an invoice for a labelled purpose; apply a
+  Telegram successful-payment observation; apply a refund outcome; query Payment state for an Order or
+  Revision. It enforces that a given Telegram payment cannot be recorded twice and that amounts paid are
+  compared against the Order's fixed quote or the fixed Revision Fee. Seam: Telegram Gateway adapter;
+  persistence adapter.
+
+### Deliverables
+
+- **Deliverables** — owns Deliverable versions for an Order and their Telegram file references
+  (including message/chat references and file metadata), validates the `proposal.zip` package contract,
+  retains old versions when a Revision produces a new version, and delivers the current version to the
+  Customer only on instruction from the owning lifecycle module. Interface: register a new Deliverable
+  version from a relayed upload; list/read version metadata; send the current version to a Customer;
+  expose the first Deliverable time for Revision Window evaluation. Seam: Telegram Gateway/file relay
+  adapter; persistence adapter. Temporary uploaded bytes exist only during the relay and are discarded
+  after a file reference is obtained or the attempt fails.
+
+### Revisions
+
+- **Revisions** — owns the Revision Request aggregate (content text, at most one `.docx` reference,
+  status Submitted/Confirmed/Fulfilled/Withdrawn, charge decision, turnaround deadline) and the
+  Order-scoped Free Revision Entitlement state. It evaluates the Revision Window against the first
+  Deliverable timestamp from Deliverables and Clock, decides whether a Revision is free or requires the
+  fixed 100-Star Revision Fee, and exposes guarded operations: submit/edit/withdraw while Submitted;
+  confirm (Submitted → Confirmed, atomically spending the free entitlement when it applies and starting
+  the four-day turnaround); fulfil (Confirmed → Fulfilled, paired with a new Deliverable version);
+  evaluate charge. It never derives the Revision Window from a later Deliverable.
+
+### Scheduling & Notifications
+
+- **Job Scheduler** — persists jobs in PostgreSQL (kind, payload, run time, dedupe key, attempt state)
+  and runs due jobs in-process with a single-instance lock, retry/backoff and idempotent handlers.
+  Interface: schedule a job at a time with a dedupe key, cancel, and run due work. Jobs cover Deadline
+  checks/overdue visibility, time-bound customer notifications, and retries of outbound messages.
+- **Notifications** — composes Persian Customer notifications (for example `پروپوزال شما آماده است!`)
+  and dispatches them through the Telegram Gateway seam with idempotency keys, persisting delivery
+  attempts as jobs. Business modules request notifications after a state change; Notifications owns
+  wording and delivery, not lifecycle decisions.
+
+### Platform
+
+- **Telegram Gateway** — the single seam for the Telegram Bot API: sending messages/documents,
+  forwarding/copying a stored document by file reference, answering pre-checkout queries, creating
+  Stars invoice links, and refunds. Production adapter uses HTTPS to Telegram; a test fake fulfills the
+  same interface.
+- **Persistence adapters** — each module accesses its own tables through its own repository seam.
+  Cross-module state changes happen through module interfaces inside a database transaction where
+  atomicity is required (for example entitlement spend plus Revision confirmation).
+- **Clock, ID, and one-time-code source** — injected seams so Deadlines, Revision Windows, challenges,
+  and session expiry are deterministic in tests.
+- **HTTP edge** — one process serves the webhook path and the dashboard path behind the reverse proxy;
+  TLS terminates at the proxy.
+
+## 5. Information ownership
+
+| Information | Owner | Store | Key invariants |
+|-------------|-------|-------|----------------|
+| Customer identity, verified phone, Telegram chat binding | Customer Registry | PostgreSQL | Phone is E.164 primary key; one phone is one Customer; no Order without verified phone (ADR-001). |
+| Bot conversation step state | Telegram Surface | PostgreSQL | Per-chat state survives restart; no business state is kept only in conversation state. |
+| Order details, Service, Rush Order, quoted price, state, Deadline, Title | Orders (quote from Pricing) | PostgreSQL | One Active Order per Customer; Title editable only until acceptance; state transitions only from valid states; quoted total = Deposit + Final Payment; Deadline = acceptance + 7 or 3 whole 24-hour periods. |
+| Price policy (base prices, rush surcharge, halves, revision fee) | Pricing / Revisions policy constants | Code | Whole Stars; base 800/1000; rush +150; revision fee 100; single source per rule. |
+| Payment, purpose, amount, Telegram payment identity, refund | Payments | PostgreSQL | Settlement idempotent per Telegram payment; refund recorded on the same Payment; release requires recorded Final Payment. |
+| Deliverable versions, package metadata, Telegram file references, first Deliverable time | Deliverables | PostgreSQL metadata; Telegram bytes | Versions append-only and older versions retained; package has the required four files; file bytes never stored durably on the VPS; references are never orphaned by deleting Telegram messages. |
+| Revision Request, status, text/`.docx` reference, charge decision, turnaround | Revisions | PostgreSQL metadata; Telegram bytes for `.docx` | Content editable/withdrawable only while Submitted; free entitlement spent at most once and only on confirmation inside Revision Window; window anchored to first Deliverable; turnaround fixed at four days. |
+| Revision Window / Free Revision Entitlement state | Revisions | PostgreSQL | Derived/evaluated against first Deliverable time and Clock; never extended by later Deliverables. |
+| Manager identity, login challenges, dashboard sessions | Manager Authentication | PostgreSQL | Single Manager Telegram identity; challenges single-use and short-lived; session expires. |
+| Jobs, notification attempts and dedupe keys | Job Scheduler / Notifications | PostgreSQL | Every scheduled effect survives restart; handlers idempotent; single-instance execution lock. |
+| External channel links and secrets | Configuration | Environment/config | Channel/support/email are configured links, not business records; bot token and webhook secret are not stored in business tables. |
+
+## 6. End-to-end behavior
+
+1. **Identity gate.** A Telegram chat interacts with the bot; Customer Registry requires contact-sharing
+   verification, normalizes the phone to E.164, and binds the chat to that Customer. Until verified,
+   shop and ordering operations are unavailable.
+2. **Shop and Order intake.** The Customer opens `فروشگاه`, selects `نگارش پروپوزال`, accepts the
+   declaration, enters University, selects Degree, selects a Major valid for that Degree, enters Title,
+   and chooses whether it is a Rush Order. Pricing returns the quote (base 800 or 1000 Stars, plus 150 for
+   Rush Order). Creating an Order requires no existing Active Order. The Customer pays the Deposit through
+   a Stars invoice; after verified payment the Order is Awaiting Acceptance. The Title remains editable
+   until the Manager accepts.
+3. **Acceptance and production.** The Manager logs in to the dashboard with a one-time bot-delivered
+   link/code. The Manager accepts the Order; Orders fixes the Deadline as acceptance plus 7 days, or
+   3 days for a Rush Order, and moves it to In Progress. The Manager uploads `proposal.zip` in the
+   dashboard; Deliverables streams it to the private Telegram destination chat, obtains and records the
+   file reference and metadata, discards the bytes, and Orders moves the Order to Awaiting Final Payment.
+   Notifications informs the Customer that the proposal is ready (`پروپوزال شما آماده است!`) once it is
+   available within the agreed Deadline. The Job Scheduler tracks Deadline/overdue work across restarts.
+4. **Final Payment and delivery.** The Customer pays the Final Payment through Stars. Payments verifies
+   and records it idempotently; Orders moves the Order to Delivered; Deliverables sends the current
+   `proposal.zip` to the Customer via Telegram using the stored reference. Nothing is released before the
+   Final Payment is recorded.
+5. **Revision flow.** Within the one-month Revision Window after the first Deliverable, a Customer asks
+   for a Revision by sending free text and/or a single `.docx`. Revisions creates a Submitted Revision
+   Request; text/file remain editable or withdrawable until the Manager confirms. For a `.docx`, the bot
+   stores the reference and forwards the document to the Manager's Telegram chat; the dashboard shows the
+   text and file metadata. On confirmation, Revisions atomically spends the Free Revision Entitlement if
+   it applies inside the window, otherwise a 100-Star Revision Fee is collected through Payments; the
+   Order enters In Revision and the four-day turnaround starts. The Manager uploads a new Deliverable
+   version; Deliverables keeps the old version, sends the new one to the Customer, and the Revision
+   Request becomes Fulfilled while the Order returns to Delivered.
+6. **Orders and profile views.** `سفارش‌های من` renders the Customer's Orders and their current state;
+   `اطلاعات کاربری` renders the Customer's profile. `پشتیبانی` shows the configured Support Account,
+   email address, and Channel link.
+7. **Cancellation and terminal states.** Cancelled is reachable only through an explicit Manager action
+   when an Order will not be fulfilled; reaching Delivered or Cancelled frees the Customer's single
+   Active Order slot. Automatic cancellation is not part of version 1 unless a specification defines it.
+
+## 7. Failure and availability boundaries
+
+- **Single VPS / single process.** There is no high availability in version 1. A process or VPS outage
+  stops webhook handling, the dashboard and the scheduler together. Telegram retries undelivered webhook
+  updates; on restart, PostgreSQL state and durable jobs resume; dashboard sessions may require login
+  again. Recovery relies on restarting the process and restoring PostgreSQL from backup.
+- **Database unavailable.** Requests fail without recording business state; webhook responses are
+  non-2xx so Telegram retries; dashboard actions surface an error; jobs stay pending. No partial
+  settlement or lifecycle transition may be committed.
+- **Telegram unavailable or slow.** Outbound notifications and file delivery are retried through durable
+  jobs; business state does not depend on immediate delivery. Pre-checkout answers are time-limited by
+  Telegram; failure rejects payment in Telegram and the Customer can retry. If Telegram loses access to a
+  stored file, the system cannot resend it from the VPS because bytes are not kept locally; therefore
+  destination-chat messages referenced by metadata are never deleted.
+- **Payment uncertainty.** An unpaid or failed Stars payment leaves the Order in its prior state (no
+  Deposit means still Draft; unpaid Final Payment means still Awaiting Final Payment; unpaid Revision Fee
+  does not start a charged Revision). Payments are recorded only from verified Telegram settlement
+  observations; duplicate observations are idempotent. Refund results are recorded on the same Payment.
+- **File limits.** Telegram Bot API bounds upload/send size (50 MB for bot uploads/sends) and file
+  download size (20 MB); the architecture avoids server-side downloads. Dashboard uploads and inbound
+  documents above Telegram limits are rejected with a clear Persian message. Temporary relay buffers are
+  cleaned up on success and failure.
+- **Deadline overrun.** A missed Deadline does not auto-cancel or auto-compensate an Order; the overdue
+  state is visible in the dashboard and handled by the Manager. The same due-time tracking applies to the
+  four-day revision turnaround.
+- **Concurrency and retries.** Although the process is single, Telegram retries and asynchronous
+  callbacks create repeated observations. Webhook updates are deduplicated; Payment settlement and job
+  handlers are idempotent; lifecycle transitions are guarded in transactions; the active-order slot and
+  entitlement spend are enforced atomically.
+- **Security edge.** Only the webhook and dashboard are publicly reachable through the TLS reverse
+  proxy. The webhook requires Telegram's secret header; the dashboard requires a valid Manager session;
+  one-time challenges are single-use and short-lived; secrets stay in configuration/environment; logs
+  avoid phone numbers, titles, and file contents.
+
+## 8. System-wide constraints
+
+- **Implementation stack**: TypeScript on Node.js, one codebase, tested with Vitest and TDD per project
+  rules. Modules meet only at explicit interfaces; seams have production and test adapters where
+  behavior varies (Telegram Gateway, Clock, one-time-code/ID source, persistence).
+- **Single-instance assumption**: one process and one scheduler instance in version 1; job execution uses
+  a single-instance lock so a restart cannot double-execute concurrent runs.
+- **Persistence**: PostgreSQL holds all durable business state, metadata, jobs and sessions; timestamps
+  are stored as UTC instants; time-dependent policy evaluates against the injected Clock.
+- **Telegram constraints**: updates arrive by HTTPS webhook with secret validation; customer-facing
+  messages and buttons are Persian; Stars payments use Telegram's native invoice flow with pre-checkout
+  answering and verified successful-payment observations; refunds use Telegram's refund path.
+- **Numbers and durations**: all prices are whole Stars from the requirement constants; Deposit and Final
+  Payment are equal halves; order Deadline uses 7 or 3 whole 24-hour periods from acceptance; Revision
+  turnaround is 4 days; Revision Window is one month after the first Deliverable and is never extended.
+- **Privacy**: Customer identity follows ADR-001; only required personal data (verified phone, Telegram
+  binding, University, Degree, Major, Title, request text) is kept; file bytes stay in Telegram.
+- **External human channels**: Telegram Channel, Support Account, and Email support remain outside the
+  system; only their configured links/addresses are shown.
+- **Deployment**: one VPS, reverse proxy, one application process, PostgreSQL on the same host; the
+  dashboard and webhook share the domain's TLS edge.
+
+## 9. Requirements responsibility map
+
+| Requirement | Responsible architecture element |
+|-------------|----------------------------------|
+| Persian language | Persian copy in Telegram Surface, Notifications, Manager Console; Persian requirement labels in Pricing/Revisions policy |
+| Telegram Bot features: `فروشگاه`, `سفارش‌های من`, `پشتیبانی`, `اطلاعات کاربری` | Shop & Order Conversation, Orders queries, Customer Registry; support links from configuration |
+| Shop item `نگارش پروپوزال` | Service model in Orders; Pricing base prices by Degree |
+| Flow 1: declaration acceptance | Shop & Order Conversation; recorded on Order Draft |
+| Flow 2: University free text | Shop & Order Conversation; Order details |
+| Flow 3: Degree (`دکتری حرفه‌ای`, `دکتری تخصصی بالینی`) | Shop & Order Conversation validation; Pricing |
+| Flow 4: Major options per Degree | Shop & Order Conversation validation; Order details |
+| Flow 5: Title, editable until Manager accepts | Orders Title rule and transition guard; Shop & Order Conversation |
+| Flow 6: Prices 800/1000 Stars | Pricing |
+| Flow 7: Rush Order, 3 days, +150 Stars | Pricing, Orders Deadline calculation |
+| Flow 8: Deposit (half) | Payments invoice + settlement; Orders Draft → Awaiting Acceptance |
+| Flow 9: ready notification after timespan, then Final Payment | Notifications, Job Scheduler, Orders Awaiting Final Payment → Delivered, Payments |
+| Flow 10: delivery of `proposal.zip` with four files | Deliverables versioning/validation and Telegram delivery (file bytes in Telegram) |
+| Flow 11: single free Revision for 1 month after files | Revisions Revision Window + Free Revision Entitlement, anchored to first Deliverable |
+| Flow 12: Revision via `.docx` or text, editable until confirm | Shop & Order Conversation/Revision File Intake, Revisions Submitted state; forward `.docx` to Manager chat; dashboard display |
+| Flow 13: 4-day revision turnaround | Revisions Confirmed → Fulfilled deadline; Job Scheduler tracking |
+| Flow 14: extra/late Revision charged 100 Stars | Revisions charge decision; Payments Revision Fee |
+| Telegram Channel, Support Account, Email support | External human-operated channels; configured links shown by the bot only |
+| Telegram Native Payment (Stars) | Payments + Telegram Gateway seam |
+| Backend on VPS, Database | Single-process deployment decision D1; PostgreSQL D2; reverse proxy/TLS D3 |
+| Manager Dashboard | Manager Console; Manager Authentication; actions delegated to business modules |
+| Manager accepts Orders, uploads Deliverables, confirms Revision Requests | Manager Dashboard → Orders, Deliverables (dashboard upload relay per D5), Revisions |
+| Customer identity by verified phone | Customer Registry, ADR-001 |
+
+## 10. Rationale and evolution
+
+- **Why a single-process modular monolith.** Version 1 is operated by one Manager on one VPS with low
+  concurrency. Sharing a process gives simple deployment, one database transaction for cross-module
+  invariants, and strong locality for maintenance, while deep modules keep seams intact if deployment
+  later splits. Separate services with network APIs were rejected as operational overhead without a v1
+  benefit.
+- **Why PostgreSQL.** Payments, lifecycle transitions, and durable jobs need reliable transactions and
+  concurrent access from bot and dashboard activity. SQLite's simpler file backup was rejected because
+  its single-writer limits and migration path are a poor fit for settlement correctness.
+- **Why webhook and a TLS domain.** A dashboard already requires domain and TLS; webhook adds lower
+  latency and resource use than long polling. Polling remains a future adapter behind the Bot Gateway
+  seam if no domain is available.
+- **Why Manager one-time link/code via bot.** It avoids password management and Login Widget domain
+  registration, ties login to a pre-registered Telegram identity, and fits the single-Manager model.
+- **Why Telegram file storage.** It removes VPS disk, backup, and cleanup operations for Deliverables and
+  Revision files. The cost is dependence on Telegram and its file-size limits. Manager uploads relay
+  through the dashboard to avoid pulling work out of the dashboard, while customer Revision files are
+  forwarded to the Manager chat because server-side download is limited to 20 MB and unnecessary.
+  A future S3-compatible adapter can replace the Telegram file seam without changing owning modules.
+- **Why in-process durable scheduling.** Durable job records give restart safety while keeping tests
+  deterministic through Clock injection. OS cron was rejected because it fragments business logic and
+  complicates testing. If multiple instances are ever needed, the scheduler becomes a separate process
+  or uses PostgreSQL-based leader leasing; module interfaces stay unchanged.
+- **Evolution triggers.** Multiple managers/roles extend Manager Console and identity; horizontal scaling
+  requires multi-instance scheduling/locking and webhook routing; larger files or stricter retention
+  require an object-storage adapter; high availability moves PostgreSQL off-host. Requirement details
+  still to pin down in specifications: exact trigger timing for the ready notification relative to the
+  Deadline, the collection point of a Revision Fee relative to Manager confirmation, cancellation
+  policy, refund eligibility, and whether the Manager receives Telegram notifications.
