@@ -21,3 +21,12 @@ name: CHANGELOG.md
   with conversation state holding only the step and draft reference.
 - Active Order slot enforcement for Draft, Awaiting Acceptance, In Progress, and Awaiting Final
   Payment Orders, leaving Delivered, In Revision, and Cancelled free.
+- Deposit invoice creation through the Telegram Gateway for a complete Draft, with frozen
+  Deposit amount, `XTR` currency, unique `os:invoice:<invoiceId>` payload, and the invoice recorded
+  only after a link is returned; repeat requests reuse the stored invoice without calling
+  `createInvoiceLink` again.
+- Payment message with a URL button pointing at the stored Deposit invoice link, and
+  `ORDER_INCOMPLETE` rejection with a Persian reason and no invoice for an incomplete Draft.
+- Pre-checkout answer validating invoice existence, Customer ownership, `XTR` currency, matching
+  amount, complete Draft state, and no applied unrefunded Deposit, rejecting each violation with
+  `ok=false` and a Persian reason while changing no Order, Payment, or invoice state.
