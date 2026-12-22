@@ -1,1 +1,904 @@
 # System Design
+
+This document turns the [System Architecture](system-architecture.md) into the technical design of
+**Open Science** version 1: the concrete stack, module seams, transaction model, lifecycles,
+persistent data model, policy registry, calculations, scheduled work, application contracts,
+security, recovery, and deployment. Vocabulary follows the [Glossary](glossary.md); the
+architecture's subsystem and module names are used unchanged.
+
+## 1. Authority, scope, and confirmed decisions
+
+### 1.1 Authority and scope
+
+Conflicts are resolved in the order fixed by `AGENTS.md`: explicit user instructions in the current
+session, accepted ADRs, glossary, system architecture, then this design. This document covers the
+single-process application on one VPS, the Manager dashboard, the Telegram surface, all business
+modules, PostgreSQL persistence, Telegram file references, scheduled jobs, and deployment.
+
+Out of scope for version 1: additional services or Services beyond Proposal Writing, multiple
+Managers or roles, password login, automatic cancellation or refunds, Manager Telegram event
+notifications, customer self-service deletion, analytics/exports, MCP servers, a frontend build
+toolchain, high availability, and automated PostgreSQL integration tests.
+
+### 1.2 Confirmed technical decisions
+
+| # | Decision | Consequence |
+|---|----------|-------------|
+| DS1 | **TypeScript (strict) on Node.js 24 LTS, pnpm, Vitest**; one package, one application. | Build to `dist/` with `tsc`; tests run with Vitest; no separate frontend build. |
+| DS2 | **Fastify** serves the Telegram webhook and Manager dashboard on one internal port behind Caddy. | Use `@fastify/cookie`, `@fastify/formbody`, `@fastify/multipart`; pino logging; `app.inject` in tests. |
+| DS3 | **PostgreSQL 17 + Drizzle ORM + drizzle-kit** with SQL migrations checked into the repository. | Drizzle schema is the source of SQL DDL; migrations run as a release step, not automatically per request. |
+| DS4 | **Thin fetch-based Telegram Gateway adapter**, no Telegram framework. | Only the Bot API methods listed in §2.4 are implemented; production and fake adapters satisfy one interface. |
+| DS5 | **Server-rendered Persian HTML** dashboard from the same process, plain typed template functions and ordinary form POSTs. | No SPA, no client-side state; Persian RTL CSS in one shared layout; HTML escaping at render time. |
+| DS6 | **One-time login link through the Manager's Telegram chat, then opaque session cookie**; hashed tokens in PostgreSQL. | Single-use, short-lived challenges; revocable sessions; HttpOnly/Secure/SameSite cookie; CSRF token on POSTs. |
+| DS7 | **Docker Compose on one VPS: `app`, `db` (PostgreSQL), `caddy` (automatic TLS)**. | One command to bring the stack up; named volumes for PostgreSQL and Caddy state; app not published directly to the host. |
+| DS8 | **Revision Window = 30 × 24 hours** from the first released Deliverable. | Same 24-hour-period arithmetic as Deadlines and revision turnaround; simple deterministic tests. |
+| DS9 | **Revision Fee is paid before Manager confirmation**: when a fee is required, the 100-Star invoice is issued at submission (or when the window expires before confirmation), and confirmation requires an applied, unrefunded fee Payment. | No unpaid revision work; Manager sees a blocked confirmation with a Persian reason until payment is recorded. |
+| DS10 | **Ready notice is sent immediately when the Manager uploads the Deliverable** (Order enters Awaiting Final Payment), even before the Deadline. | The ready message carries the Final Payment action; Deadline misses only flag overdue visibility, never delay the notice. |
+| DS11 | **Draft is continued or cancelled by the Customer; no automatic expiry.** | Abandoned Drafts keep occupying the Active Order slot until the Customer cancels them or the Manager cancels them; no expiry job. |
+| DS12 | **Refund is an explicit Manager action per Payment**; cancellation and refund are separate; refund does not change lifecycle state. | One full Stars refund per Payment, recorded on the same Payment; cancellation alone refunds nothing. |
+| DS13 | **No Manager Telegram event notifications**; the dashboard is the Manager's inbox. Only login challenges, revision `.docx` forwards, and configured customer messages use the bot. | No job kinds for Manager alerts; Manager checks Orders and Revision Requests in the dashboard. |
+| DS14 | **Tests use in-memory fakes only** (repositories, Telegram Gateway, Clock, ID/one-time-code source); no PGLite or PostgreSQL integration tests in v1. | Domain modules and orchestration are tested at their interfaces with deterministic adapters; SQL adapter correctness relies on Drizzle migrations, constraints, and deployment smoke checks. |
+| DS15 | **In Revision does not occupy the Customer's Active Order slot** (user decision; glossary and architecture amended). | Active Order = Draft, Awaiting Acceptance, In Progress, or Awaiting Final Payment. A revision-confirmed Order may coexist with a new Active Order. |
+| DS16 | **Validation with Zod; zip package listing with `yauzl`; pino structured logs with redaction.** | One validation vocabulary for bot input, dashboard forms, webhook payloads, and config; package bytes are never extracted. |
+| DS17 | **Fixed Star amounts are integers; timestamps are UTC `timestamptz`; Persian display uses `Asia/Tehran` and Jalali calendar.** | No floating money; time-dependent rules use the injected Clock; renderer formats numbers and dates in Persian. |
+
+Content still pinned by specifications: the exact Persian declaration wording shown before
+`متن را خوانده و مفاد آن را می‌پذیرم` (requirements do not quote it), dashboard copy, and
+support/contact values supplied by configuration.
+
+## 2. Technical structure
+
+### 2.1 Process and module layout
+
+One Node.js process starts the Fastify server, the in-process Job Scheduler worker, and the
+composition root. Fastify listens on an internal address (`0.0.0.0:3000`) reachable only from the
+Caddy container. Graceful shutdown stops accepting requests, finishes in-flight work, stops
+claiming jobs, releases the scheduler advisory lock, and closes the PostgreSQL pool.
+
+Modules mirror the architecture and meet only through their public interface file:
+
+```
+src/
+  app/
+    server.ts             # Fastify construction, plugins, route registration, shutdown
+    config.ts             # env parsing/validation with Zod
+    operations/           # application operations: one transaction boundary per use case
+    wiring.ts             # composition root: adapters, modules, operations, scheduler
+  modules/
+    telegram-surface/     # webhook receiver, customer registry, conversation, revision intake
+    manager-console/      # manager authentication, dashboard pages/actions
+    ordering/             # pricing, orders
+    payments/             # invoices, payments, refunds
+    deliverables/         # package validation, relay, versions
+    revisions/            # revision requests, entitlement, window evaluation
+    scheduling/           # job scheduler, notifications
+    platform/             # telegram gateway, db/transaction, clock, ids, migrations helpers
+  db/                     # Drizzle schema and SQL migrations
+  ops/                    # maintenance scripts (migrations runner, set-webhook, cleanup)
+tests/                    # Vitest suites against interfaces and operations with fakes
+```
+
+Rules:
+
+- Each module exposes an `index.ts` with its interface types, constants it owns, and a factory
+  that accepts its dependencies. Other modules import only that public file; internal files are
+  private. Entry modules never write another module's tables.
+- The composition root (`app/wiring.ts`) constructs production adapters and modules once. Every
+  external dependency (database, Telegram, Clock, ID/one-time-code source) is injected rather than
+  constructed inside modules, so tests and production cross the same interfaces.
+- Module interfaces expose guarded business operations and queries; they never accept raw SQL,
+  Fastify requests, Telegram updates, or HTTP objects. Entry adapters translate external shapes
+  into module operations and Persian copy.
+- `app/operations/` holds thin orchestration functions that sequence multiple module interfaces
+  inside one transaction (for example settlement → Order transition → job enqueue). Operations
+  own no business rules; guards stay in the owning modules, and cross-module preconditions are
+  verified inside the operation transaction.
+
+Configuration is read once and validated at boot (fail fast): `NODE_ENV`, `PORT`,
+`DATABASE_URL`, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_WEBHOOK_SECRET`,
+`TELEGRAM_MANAGER_CHAT_ID`, `TELEGRAM_DELIVERY_CHAT_ID`, `DASHBOARD_BASE_URL`,
+`SUPPORT_USERNAME`, `SUPPORT_EMAIL`, `CHANNEL_URL`, `TEMP_DIR`,
+`SCHEDULER_INTERVAL_MS` (default 5000), `LOGIN_CHALLENGE_TTL_SECONDS` (default 600),
+`SESSION_TTL_SECONDS` (default 604800), `LOG_LEVEL`. Secrets come only from environment; they are
+never stored in business tables or logs.
+
+### 2.2 Transactions and orchestration
+
+The Platform exposes a `UnitOfWork` seam:
+
+```ts
+interface UnitOfWork {
+  run<T>(work: (scope: TransactionScope) => Promise<T>): Promise<T>;
+}
+
+interface TransactionScope {
+  customers: CustomerRegistry;
+  conversations: ConversationStore;
+  orders: Orders;
+  payments: Payments;
+  deliverables: Deliverables;
+  revisions: Revisions;
+  managerAuth: ManagerAuthentication;
+  scheduler: Pick<JobScheduler, "schedule">;
+}
+```
+
+- `run` opens one PostgreSQL transaction and yields module interfaces whose repositories use that
+  transaction. Throwing rolls everything back. Calls are not nested; each application operation
+  opens at most one `run`.
+- State changes that must be atomic happen in one operation scope: Payment recording + Order
+  transition + applied marker + job enqueue; Deliverable version registration + Order transition +
+  Revision fulfilment; Revision confirmation + entitlement spend + Order transition + deadline
+  job; Order acceptance + Deadline job; cancellation; conversation state update + Order update.
+- External Telegram calls are not made while holding a database transaction except
+  `answerPreCheckoutQuery` (which Telegram time-boxes and which changes no state) and the
+  Manager login/refund interactions where the response matters. All customer notifications and
+  document sends are enqueued as jobs in the same transaction and attempted immediately after
+  commit; failures remain durable jobs for the scheduler.
+- Concurrency safety inside a transaction uses guarded conditional updates and row locks:
+  `UPDATE orders SET state = ... WHERE id = ... AND state = ... RETURNING`; unique partial indexes
+  protect the active-order slot, active revision request, applied Payments, and one invoice per
+  target; duplicate Telegram payment charge ids are unique. In tests, fake repositories emulate
+  these guards and transaction rollback.
+
+### 2.3 Request pipelines
+
+**Telegram webhook** — `POST /telegram/webhook`:
+
+1. Compare `X-Telegram-Bot-Api-Secret-Token` with `TELEGRAM_WEBHOOK_SECRET` in constant time;
+   reject with 401 when missing or wrong.
+2. Parse the Update with Zod. Extract `update_id`; ignore unknown update kinds.
+3. In one transaction, insert `telegram_updates(update_id)`. When the row already exists and is
+   processed, return 200 without side effects. When it exists and is unprocessed (concurrent
+   retry), return 503 so Telegram retries later. Otherwise handle the update (state changes and
+   job enqueues only) and mark `processed_at` in the same transaction.
+4. Commit, optionally flush newly created outbound jobs immediately, and return 200. Any thrown
+   error rolls back and returns 500 so Telegram retries; `pre_checkout_query` is answered inline
+   and then marked processed.
+
+The webhook performs no file download and no slow Telegram upload, keeping update handling short.
+
+**Dashboard** — each request passes through session authentication (except login routes), CSRF
+check on POSTs, form validation, one application operation, and a redirect-after-post with a
+Persian flash message. Guard failures render the same page with the mapped Persian reason.
+
+**Package upload** — `POST /manager/orders/:orderId/deliverable`:
+
+1. Stream the multipart file to a unique file in `TEMP_DIR` with a hard 50 MB limit; reject with a
+   Persian message above the limit.
+2. Validate the package contract (zip readable, required entries present, not encrypted) without
+   extracting.
+3. Relay the file to `TELEGRAM_DELIVERY_CHAT_ID` with `sendDocument` and obtain the Telegram
+   document reference.
+4. In one transaction: register the Deliverable version and advance/complete the owning lifecycle
+   (In Progress → Awaiting Final Payment, replace while Awaiting Final Payment, or fulfil In
+   Revision → Delivered).
+5. Enqueue customer delivery/ready jobs in that transaction; in `finally`, delete the temp file
+   whether any step failed. A failure before the transaction leaves at most an unreferenced
+   message in the private destination chat; no metadata points to it and the Manager can retry.
+
+Package uploads are serialized (one in flight per process) to bound temporary disk use.
+
+### 2.4 Telegram Gateway seam
+
+```ts
+interface TelegramGateway {
+  sendMessage(input: {
+    chatId: string;
+    text: string;
+    replyMarkup?: ReplyMarkup;
+  }): Promise<{ messageId: number }>;
+  editMessageText(input: {
+    chatId: string;
+    messageId: number;
+    text: string;
+    replyMarkup?: ReplyMarkup;
+  }): Promise<void>;
+  answerCallbackQuery(input: { callbackQueryId: string; text?: string }): Promise<void>;
+  sendDocument(input:
+    | { chatId: string; fileId: string; caption?: string }
+    | { chatId: string; uploadPath: string; fileName: string; caption?: string }
+  ): Promise<TelegramDocumentRef>;
+  createInvoiceLink(input: {
+    title: string;
+    description: string;
+    payload: string;
+    currency: "XTR";
+    prices: Array<{ label: string; amount: number }>;
+  }): Promise<string>;
+  answerPreCheckoutQuery(input: {
+    preCheckoutQueryId: string;
+    ok: boolean;
+    errorMessage?: string;
+  }): Promise<void>;
+  refundStarPayment(input: {
+    userId: string;
+    telegramPaymentChargeId: string;
+  }): Promise<void>;
+  getMe(): Promise<{ username: string }>;
+}
+
+interface TelegramDocumentRef {
+  chatId: string;
+  messageId: number;
+  fileId: string;
+  fileUniqueId: string;
+  fileName?: string;
+  fileSize?: number;
+}
+```
+
+The production adapter calls `https://api.telegram.org/bot<token>/<method>` with `fetch`,
+attaching `AbortSignal.timeout` (10 s for messages/answers, 60 s for document uploads). Failures
+become a typed `TelegramError` carrying `method`, `errorCode`, `retryAfterSeconds`, and
+`retryable`; HTTP 429 honors `retry_after`. Message text uses HTML parse mode with escaping of
+customer-provided values. The bot token appears only in the request URL and is redacted from logs.
+The test fake records calls and returns queued results or errors.
+
+### 2.5 File handling rules
+
+- Temporary uploads live only under `TEMP_DIR` with random names and are deleted on success,
+  failure, and process startup (stale files). No durable file bytes are stored on the VPS.
+- Deliverable package `proposal.zip`: readable, unencrypted zip; at archive root it must contain
+  `proposal.pdf`, `proposal.docx`, `slides.pdf`, and `slides.html` (exact names). Extra entries
+  are ignored. The archive is never extracted; only its central directory is listed, which also
+  avoids zip-slip and decompression bombs. Upload limit is 50 MB (Telegram Bot API bot-upload
+  limit). The relay sends the same file to the destination chat via multipart upload.
+- Revision `.docx`: accepted when the Telegram document file name ends with `.docx`
+  (case-insensitive) and is a non-empty document; the bot stores Telegram's `file_id`,
+  `file_unique_id`, file name, and size. The file is forwarded to the Manager chat by
+  `sendDocument({ fileId })` — no server-side download, so the 20 MB download limit is irrelevant.
+  Text content is limited to 4096 characters (one Telegram text message); longer content requires
+  a `.docx`.
+- Destination-chat messages referenced by Deliverable metadata are never deleted; sending a
+  Deliverable later reuses its stored `file_id`.
+
+### 2.6 Verification strategy (fakes only)
+
+Confirmed decision DS14: automated tests use in-memory fakes only. Tests cover module interfaces
+and application operations through the same seams callers use:
+
+- In-memory repositories emulate table rows, unique constraints, guarded updates, and rollback
+  snapshots for `UnitOfWork`.
+- Fake `TelegramGateway`, deterministic `Clock`, sequential `IdSource`, deterministic
+  `OneTimeCodeSource`, and in-memory job runner make lifecycles and payments deterministic.
+- Package validation runs against small fixture zips created in tests; the relay is faked through
+  the Gateway seam.
+- SQL adapters remain thin Drizzle translations with no automated database integration suite in
+  v1; migrations and constraints are verified by a deployment smoke check (first login page and
+  webhook validation). Any SQL adapter change requires manual verification against PostgreSQL
+  before release.
+
+### 2.7 Time, IDs, and logging
+
+- All stored instants are UTC `timestamptz`; all duration math uses the injected `Clock` and
+  millisecond constants. Persian date rendering uses
+  `Intl.DateTimeFormat("fa-IR-u-ca-persian", { timeZone: "Asia/Tehran" })`; Stars and numbers use
+  `Intl.NumberFormat("fa-IR")`.
+- IDs are UUID strings from an injected `IdSource` (production `crypto.randomUUID`); one-time
+  tokens are 32 random bytes base64url from an injected `OneTimeCodeSource` and stored only as
+  SHA-256 hashes.
+- Logs are pino JSON on stdout with request/job ids, module, operation, and error code. Phone
+  numbers, titles, revision text, file contents, bot tokens, webhook secrets, and raw update
+  bodies are never logged; pino redaction paths are configured as a safety net.
+
+## 3. Identity, privacy, and access
+
+### 3.1 Customer identity
+
+ADR-001 applies: a Customer is a verified mobile phone number in E.164 and is the primary key.
+
+- Unverified chats: every menu, button, text, or callback operation replies asking the Customer to
+  share their phone with a Telegram contact button (`request_contact: true`) and performs no
+  Order operation.
+- On a contact message, Customer Registry accepts it only when `contact.user_id` equals the
+  sender's Telegram user id (the Customer's own number). The number is normalized by trimming
+  whitespace, removing spaces/hyphens, requiring a leading `+`, and validating
+  `^\+[1-9]\d{7,14}$`; invalid input is rejected with a Persian retry message.
+- Verification upserts `customers` by phone and upserts `customer_chat_bindings` by `chat_id`
+  to that phone. One chat maps to one Customer; one Customer may accumulate bindings from
+  different chats/Telegram accounts verified with the same phone. There is no unbinding UI in v1;
+  changing phone creates a new Customer per ADR-001.
+- The binding is the authorization check for all Customer bot operations; no Order can exist
+  without a verified Customer (service guard plus foreign key).
+
+### 3.2 Manager identity and dashboard access
+
+- The Manager is one Telegram chat id configured by `TELEGRAM_MANAGER_CHAT_ID`; there is no
+  Manager password and no multi-user account model.
+- Login: `POST /manager/login/request` creates a single-use challenge (token, SHA-256 hash
+  stored, 10-minute TTL) and sends a one-time link
+  `${DASHBOARD_BASE_URL}/manager/login/verify?token=<raw>` to the configured Manager chat
+  through the bot. The request endpoint is rate-limited in memory (for example 5 requests / 10
+  minutes per IP) to prevent message spam; failures to send are shown as Persian errors.
+- `GET /manager/login/verify?token=...` atomically marks an unexpired unused challenge as used
+  (conditional update), creates a session (random 32-byte token, SHA-256 hash stored, 7-day TTL,
+  random CSRF token), sets cookie `os_manager_session` with `HttpOnly`, `Secure`,
+  `SameSite=Lax`, `Path=/`, `Max-Age`, and redirects to the dashboard. Replayed, expired, or
+  unknown tokens render an error and set no cookie.
+- Subsequent dashboard requests hash the cookie token, look up an unexpired session, and attach
+  the session (including CSRF token). `POST /manager/logout` deletes the session and clears the
+  cookie. Sessions are revocable; expired sessions and challenges are cleaned by the maintenance
+  job.
+- Every Manager POST form carries a hidden `csrf_token`; the server compares it in constant time
+  with the session's token. Responses include security headers (no-referrer,
+  `X-Content-Type-Options: nosniff`, restrictive Content-Security-Policy, frame denial).
+
+### 3.3 Access surface
+
+| Surface | Path | Protection |
+|---------|------|------------|
+| Telegram webhook | `POST /telegram/webhook` | Secret header comparison; Telegram-only update shape |
+| Manager login | `GET /manager/login`, `POST /manager/login/request`, `GET /manager/login/verify` | Public; challenge rate-limited; single-use link |
+| Manager dashboard | `/manager/*` | Valid session cookie; CSRF on every POST |
+
+There is no public health or static route; the container healthcheck probes
+`GET /manager/login`. Caddy terminates TLS and forwards only the domain's traffic to the app
+container.
+
+### 3.4 Privacy and data minimization
+
+Only data required for the service is stored: verified phone, Telegram bindings, order details
+(University, Degree, Major, Title, Rush flag), payment metadata and Telegram charge ids, revision
+content references/text, Deliverable metadata and Telegram file references, conversation step, and
+Manager auth artifacts. Telegram file bytes stay in Telegram. Messages are not archived; the bot
+stores only conversation step state and content the Customer explicitly submits for a revision.
+Logs are redacted; backups and secrets are handled per §10–§11. Data is kept for the life of the
+shop in v1 (needed for support and revisions); no customer deletion endpoint exists.
+
+## 4. Lifecycles
+
+### 4.1 Order lifecycle
+
+States and transitions (all guarded in Orders; every transition writes timestamps; illegal source
+states yield `INVALID_STATE_TRANSITION`):
+
+| From | Action / actor | Guard | To | Effects |
+|------|----------------|-------|----|---------|
+| — | Create Draft / Customer | Verified chat; no Active Order for phone | Draft | Record `declaration_accepted_at`; bind conversation to draft; Active Order slot occupied |
+| Draft | Update draft details / Customer | State Draft | Draft | Set University, Degree, Major, Title, Rush with validation; when degree, major, title, rush are all present compute and freeze quote from Pricing |
+| Draft | Update Title / Customer | State Draft | Draft | Title change only |
+| Draft | Cancel / Customer or Manager | State Draft | Cancelled | Slot freed; conversation cleared |
+| Draft | Record Deposit settled / operation | Draft complete + quote; applied Deposit Payment exists | Awaiting Acceptance | Title remains editable; slot stays occupied |
+| Awaiting Acceptance | Update Title / Customer | State Awaiting Acceptance | Awaiting Acceptance | Title change only |
+| Awaiting Acceptance | Accept / Manager | State Awaiting Acceptance | In Progress | Set `accepted_at`, `deadline_at = accepted_at + (rush ? 3 : 7) × 24h`; schedule `order.deadline_due`; Title locks |
+| Awaiting Acceptance | Cancel / Manager | State Awaiting Acceptance | Cancelled | Slot freed |
+| In Progress | Register Deliverable version / Manager | State In Progress; package valid & relayed | Awaiting Final Payment | Set `ready_at`; ensure Final Payment invoice; enqueue ready notice with payment action |
+| In Progress | Cancel / Manager | State In Progress | Cancelled | Slot freed; pending invoice becomes unpayable (pre-checkout rejects) |
+| Awaiting Final Payment | Register replacement Deliverable version / Manager | State Awaiting Final Payment; package valid & relayed | Awaiting Final Payment | Append new unreleased version; no extra ready notice; delivery sends latest version |
+| Awaiting Final Payment | Record Final Payment / operation | Applied Final Payment exists | Delivered | Mark current unreleased version delivered (starts Revision Window anchor); enqueue package delivery; slot freed |
+| Awaiting Final Payment | Cancel / Manager | State Awaiting Final Payment | Cancelled | Slot freed |
+| Delivered | Enter Revision / operation | Confirmed Revision Request; fee rules satisfied | In Revision | Does not occupy Active Order slot; schedule revision deadline job |
+| In Revision | Complete Revision via new Deliverable version / Manager | State In Revision; package valid & relayed; Confirmed Revision Request exists | Delivered | Mark request Fulfilled; mark new version delivered (window unchanged); enqueue new package delivery |
+| Cancelled | — | Terminal | — | No further transition |
+
+Rules:
+
+- **Active Order slot**: one Order per Customer in {Draft, Awaiting Acceptance, In Progress,
+  Awaiting Final Payment}. Delivered, In Revision, and Cancelled do not occupy it (DS15). Enforced
+  by the module guard and a partial unique index.
+- **Title**: required before Deposit is payable; editable only in Draft and Awaiting Acceptance;
+  immutable from In Progress onward (manager acceptance is the lock point).
+- **Draft completion**: University (non-empty, ≤ 200 chars), Degree code, Major code valid for
+  Degree, Title (non-empty, ≤ 500 chars), and explicit Rush choice are required before the quote
+  exists and before Deposit can be paid. Cancellation is the only way out of an incomplete Draft.
+- **Deadline**: fixed at acceptance and never recomputed; a due job marks `deadline_missed_at` if
+  the Order is still In Progress or Awaiting Final Payment at `deadline_at`. Overdue is visible
+  in the dashboard and never auto-cancels, auto-refunds, or changes state. Dashboard also computes
+  overdue from `deadline_at < now`.
+- **Cancellation**: Customer may cancel only Draft (before Deposit); Manager may additionally
+  cancel Awaiting Acceptance, In Progress, and Awaiting Final Payment. Delivered, In Revision, and
+  Cancelled cannot be cancelled; an In Revision Order must move forward by delivering a new
+  version.
+
+### 4.2 Revision lifecycle and Free Revision Entitlement
+
+Revision Request states: Submitted, Confirmed, Fulfilled, Withdrawn. At most one non-terminal
+(Submitted or Confirmed) request per Order (partial unique index). The Order must be Delivered to
+submit.
+
+- **First Deliverable time**: earliest `deliverables.delivered_at` for the Order (the version
+  released to the Customer when the Order reached Delivered). The Revision Window ends exactly
+  30 × 24 hours after it and is never extended by later Deliverables.
+- **Entitlement**: one free Revision per Order, stored by Revisions as
+  `order_revision_entitlements.free_revision_spent_at`. It is spent atomically only when a
+  confirmation takes the free path inside the window. It is never spent at submission, edit, or
+  withdrawal.
+- **Submit** (Customer, Order Delivered, no active request, at least text or one `.docx`, text ≤
+  4096 chars): create Submitted request; store text and/or `.docx` reference; forward a received
+  `.docx` to the Manager chat via job; evaluate `fee_required`: false only if `now ≤ window end`
+  and entitlement unspent, otherwise true. When `fee_required` is true, ensure the 100-Star
+  Revision Fee invoice and enqueue its payment message.
+- **Edit** (Customer): allowed only while Submitted; replace text and/or the single `.docx` so at
+  least one remains; new `.docx` is forwarded to the Manager chat. If the request already required
+  a fee, editing keeps the same request/invoice/payment linkage.
+- **Withdraw** (Customer): allowed only while Submitted → Withdrawn; frees the active-request slot;
+  paid fees remain recorded and can be refunded by the Manager explicitly.
+- **Confirm** (Manager): allowed only while Submitted. Evaluate again at confirmation:
+  - If `fee_required` is false, `now ≤ window end`, and entitlement is unspent, take the free
+    path: conditionally set `free_revision_spent_at = now`, set `charge_kind = "free"`.
+  - Otherwise the fee path applies: `fee_required` is set to true (if it was not), the Revision
+    Fee invoice is ensured and sent if missing, and confirmation requires an applied, unrefunded
+    Revision Fee Payment for this request. If none exists, confirmation is rejected with
+    `REVISION_FEE_UNPAID` (and the customer receives the fee invoice); the Manager retries after
+    payment.
+  - On a valid path: set status Confirmed, `confirmed_at`, `charge_kind` (`free`/`fee`),
+    `turnaround_deadline_at = confirmed_at + 4 × 24h`; set Order Delivered → In Revision;
+    schedule `revision.deadline_due`.
+- **Fulfil** (operation with Manager's new Deliverable upload): Confirmed → Fulfilled with
+  `fulfilled_at`; register the new Deliverable version (version = previous max + 1) with
+  `revision_request_id`, mark it delivered, set Order In Revision → Delivered, enqueue sending the
+  new package.
+- **Turnaround**: fixed 4 × 24 hours from confirmation. A due job marks
+  `revision_requests.deadline_missed_at` if still Confirmed at deadline; visible in dashboard,
+  no automatic action.
+- Only Submitted requests are editable/withdrawable; Confirmed/Fulfilled/Withdrawn are immutable
+  except Fulfilled transition. Customer may submit another request after Withdrawn or Fulfilled
+  (subject to fee/window evaluation at that new request).
+
+### 4.3 Payment lifecycle
+
+- **Invoices**: one invoice per target and purpose (`deposit`/`final_payment` per Order;
+  `revision_fee` per Revision Request), with payload `os:invoice:<invoiceId>`. Amount comes from
+  the Order's frozen quote split or the fixed Revision Fee; currency is `XTR`. Creation calls
+  `createInvoiceLink` first (payload built from a generated invoice id), then inserts the invoice
+  row with the returned link; an existing invoice is reused. A payment message with a URL button
+  is sent by job.
+- **Pre-checkout** (Telegram `pre_checkout_query`): parse payload to invoice; verify invoice
+  exists; verify the querying user belongs to a chat bound to the invoice's Customer; verify
+  amount = invoice amount, currency `XTR`, and that the target still expects this purpose:
+  - deposit: Order Draft, complete, no applied unrefunded Deposit;
+  - final_payment: Order Awaiting Final Payment, no applied unrefunded Final Payment;
+  - revision_fee: Revision Request Submitted, `fee_required` true, no applied unrefunded fee.
+  Answer ok, or ok=false with a Persian reason. No state changes in pre-checkout.
+- **Successful payment** (Telegram `message.successful_payment`): handled idempotently by
+  `telegram_payment_charge_id` (unique). Record a Payment row with purpose, amount, Telegram user
+  id, charge ids, and paid time; re-delivery of the same charge returns the existing Payment and
+  changes nothing. When the target still accepts the purpose (same rules as pre-checkout, checked
+  inside the transaction), apply it in one transaction:
+  - deposit → Orders Draft → Awaiting Acceptance; mark payment applied;
+  - final_payment → Orders Awaiting Final Payment → Delivered; mark current unreleased
+    Deliverable delivered; enqueue package send; mark payment applied;
+  - revision_fee → link payment to the Submitted Revision Request; mark applied; reply that the
+    fee is recorded and the request awaits Manager confirmation.
+  When the target no longer accepts the purpose (state changed, cancelled, already settled), the
+  successful transfer is still recorded for honesty, but remains unattached
+  (`applied_at` null) and has no lifecycle effect; the Manager sees it on the Order and may
+  refund it. When the observed amount or currency does not match the invoice, the new charge is
+  still recorded as a Payment for the invoice's Order/purpose so money is not lost, application
+  is skipped (`applied_at` null), and the anomaly is logged for Manager refund. An observation
+  whose payload matches no invoice is logged and ignored (no Order exists to attach it to).
+- **Refund**: Manager action on a Payment with `refunded_at IS NULL`. Call
+  `refundStarPayment(telegram_user_id, telegram_payment_charge_id)`; on success set
+  `refunded_at`. Only full refund is possible (Telegram API semantics). Refunded applied payments
+  no longer satisfy payment gates (for example a refunded Revision Fee makes confirmation require
+  a new fee). Refunding does not change Order/Revision state; cancel and refund are separate
+  Manager actions. A failed Telegram call records nothing and shows a Persian error.
+
+## 5. Persistent data model and invariants
+
+Conventions: UUID primary keys from `IdSource`; timestamps `timestamptz` UTC; enums as text
+with CHECK constraints; money as positive integer Stars; migrations in `db/migrations` generated
+by drizzle-kit; no table stores file bytes. Every module accesses only its own tables through its
+repository seam; cross-module reads inside an operation happen through the owning module's
+interface.
+
+| Table (owner) | Key columns | Constraints and invariants |
+|---------------|-------------|----------------------------|
+| `customers` (Customer Registry) | `phone_e164` PK, `created_at` | Phone matches E.164 check; one phone is one Customer (ADR-001). |
+| `customer_chat_bindings` (Customer Registry) | `chat_id` PK, `telegram_user_id`, `phone_e164` FK, `verified_at` | One chat binds one Customer; index on `phone_e164`. |
+| `telegram_updates` (Telegram Surface) | `update_id` PK, `received_at`, `processed_at` nullable | Deduplicates Telegram retries; processed only with durable handling. |
+| `bot_conversations` (Telegram Surface) | `chat_id` PK, `step`, `draft_order_id` nullable, `revision_request_id` nullable, `updated_at` | Step from fixed set; survives restart; business state remains in owning modules. |
+| `orders` (Ordering) | `id` PK, `customer_phone` FK, `service`, `state`, `declaration_accepted_at`, `university`/`degree`/`major`/`title`/`rush` nullable in Draft, `total_stars`/`deposit_stars`/`final_payment_stars`, `accepted_at`, `deadline_at`, `ready_at`, `deadline_missed_at`, `cancelled_at`, `created_at`, `updated_at` | State in {draft, awaiting_acceptance, in_progress, awaiting_final_payment, delivered, in_revision, cancelled}; non-Draft states require all detail and quote fields; `total_stars = deposit_stars + final_payment_stars`, `deposit_stars = final_payment_stars`, all > 0; Major valid for Degree; partial unique index on `customer_phone` where state in {draft, awaiting_acceptance, in_progress, awaiting_final_payment}; `deadline_at` required after acceptance; service fixed to `proposal_writing`. |
+| `invoices` (Payments) | `id` PK, `order_id` FK, `revision_request_id` FK nullable, `purpose`, `amount_stars`, `payload` unique, `telegram_invoice_link`, `created_at` | Purpose in {deposit, final_payment, revision_fee}; `revision_request_id` set iff purpose revision_fee; one invoice per (order_id, purpose) for deposit/final_payment and per revision_request_id for revision_fee (partial unique indexes); amount > 0; payload unique. |
+| `payments` (Payments) | `id` PK, `order_id` FK, `revision_request_id` FK nullable, `purpose`, `amount_stars`, `telegram_payment_charge_id` unique, `provider_payment_charge_id`, `telegram_user_id`, `paid_at`, `applied_at` nullable, `refunded_at` nullable, `created_at` | Charge id unique (idempotency); amount > 0; revision_request_id set iff purpose revision_fee; partial unique on (order_id, purpose) where applied_at not null and refunded_at is null and purpose in deposit/final_payment; partial unique on revision_request_id where applied_at not null and refunded_at is null and purpose revision_fee; unapplied/extra payments allowed; refund recorded only on the same row. |
+| `deliverables` (Deliverables) | `id` PK, `order_id` FK, `version` int, `revision_request_id` FK nullable, `file_name`, `telegram_chat_id`, `telegram_message_id`, `telegram_file_id`, `telegram_file_unique_id`, `file_size_bytes`, `uploaded_at`, `delivered_at` nullable | Versions append-only; unique(order_id, version); unique(revision_request_id) where not null; version ≥ 1; package entries validated before insert; `delivered_at` set only when released (final payment or revision fulfilment); first Deliverable time = min(`delivered_at`). |
+| `revision_requests` (Revisions) | `id` PK, `order_id` FK, `status`, `content_text` nullable, `docx_file_id`/`docx_file_unique_id`/`docx_file_name`/`docx_file_size` nullable, `docx_updated_at` nullable, `fee_required` boolean, `charge_kind` nullable (`free`/`fee`), `confirmed_at`, `fulfilled_at`, `withdrawn_at`, `turnaround_deadline_at`, `deadline_missed_at`, `created_at`, `updated_at` | Status in {submitted, confirmed, fulfilled, withdrawn}; at least content_text or docx_file_id; partial unique on order_id where status in {submitted, confirmed}; Confirmed requires confirmed_at and turnaround_deadline_at; Fulfilled requires fulfilled_at; Withdrawn requires withdrawn_at; charge_kind set at confirmation. |
+| `order_revision_entitlements` (Revisions) | `order_id` PK FK, `free_revision_spent_at` nullable, `created_at` | At most one free spend per Order; set conditionally (`WHERE free_revision_spent_at IS NULL`). |
+| `manager_login_challenges` (Manager Authentication) | `id` PK, `token_hash` unique, `created_at`, `expires_at`, `used_at` nullable | Single-use and short-lived; raw token never stored. |
+| `manager_sessions` (Manager Authentication) | `id` PK, `token_hash` unique, `csrf_token`, `created_at`, `expires_at` | Raw session token never stored; expiry enforced on lookup; logout deletes row. |
+| `jobs` (Job Scheduler) | `id` PK, `kind`, `dedupe_key` unique, `payload` jsonb, `run_at`, `status`, `attempts`, `max_attempts`, `locked_until` nullable, `last_error` nullable, `created_at`, `updated_at`, `completed_at` nullable | Status in {pending, running, done, failed}; dedupe_key unique makes scheduling idempotent; index on (status, run_at); crash recovery via `locked_until`. |
+
+Concurrency and integrity: state transitions use guarded conditional UPDATEs so two requests
+cannot both advance the same Order/Revision; the active slot, active revision, invoice target,
+applied Payment, deliverable version, and update id are protected by unique indexes. Drizzle
+transactions cover multi-module operations. No cascading deletes are used on business tables;
+business records are append-oriented (Deliverables, Payments) or state-guarded.
+
+## 6. Policy registry and original reasoning
+
+### 6.1 Catalogue codes and Persian labels
+
+| Dimension | Stored code | Persian label | Notes |
+|-----------|-------------|---------------|-------|
+| Service | `proposal_writing` | نگارش پروپوزال | Only Service in v1. |
+| Degree | `professional_doctorate` | دکتری حرفه‌ای | Base 800 Stars. |
+| Degree | `clinical_specialty_doctorate` | دکتری تخصصی بالینی | Base 1000 Stars. |
+| Major | `medicine` | پزشکی | Only for professional_doctorate. |
+| Major | `dentistry` | دندان پزشکی | Only for professional_doctorate. |
+| Major | `pharmacy` | داروسازی | Only for professional_doctorate. |
+| Major | `internal_medicine` | بیماری‌های داخلی | Only for clinical_specialty_doctorate. |
+| Major | `general_surgery` | جراحی عمومی | Only for clinical_specialty_doctorate. |
+
+Order state labels shown to Customers/Manager: پیش‌نویس, در انتظار تأیید مدیر, در حال نگارش,
+در انتظار تسویه, تحویل‌شده, در حال بازنگری, لغوشده. Revision status labels: ثبت‌شده, تأییدشده,
+انجام‌شده, پس‌گرفته‌شده.
+
+### 6.2 Constants and rule owners
+
+| Rule | Value / rule | Owner | Source |
+|------|--------------|-------|--------|
+| Base price | 800 Stars (دکتری حرفه‌ای), 1000 Stars (دکتری تخصصی بالینی) | Pricing | Requirement flow 6 |
+| Rush Order | +150 Stars and 3-day Deadline instead of 7 | Pricing (surcharge), Orders (Deadline) | Requirement flow 7 |
+| Deposit / Final Payment | Each exactly half the total, whole Stars | Pricing | Requirement flow 8, glossary |
+| Revision Fee | 100 Stars | Revisions | Requirement flow 14 |
+| Revision Window | 30 × 24 hours after first released Deliverable; never extended | Revisions (+ Deliverables query) | Requirement flow 11, DS8 |
+| Free Revision Entitlement | One per Order; spent at Manager confirmation inside the window; not at submission | Revisions | Glossary, requirement flow 11 |
+| Revision turnaround | 4 × 24 hours from confirmation | Revisions | Requirement flow 13 |
+| Active Order slot | States Draft, Awaiting Acceptance, In Progress, Awaiting Final Payment | Orders | DS15, glossary |
+| Title edit boundary | Editable through Awaiting Acceptance; locked at acceptance | Orders | Requirement flow 5 |
+| Ready notice | Immediate when Deliverable becomes ready; text `پروپوزال شما آماده است!` | Notifications | Requirement flow 9, DS10 |
+| Revision Fee timing | Invoice at submission (or when window expires before confirmation); confirmation requires settled payment | Revisions + Payments | DS9 |
+| Refund | Explicit Manager action per Payment; full amount; recorded on same Payment; no automatic refund | Payments | DS12 |
+| Draft | Manual continue/cancel; no expiry | Orders | DS11 |
+
+### 6.3 Original reasoning for design-level decisions
+
+- **Fastify + server-rendered HTML** keep one process, one deployable, and one test style while
+  giving mature multipart, cookie, and logging support for the VPS deployment selected in the
+  architecture. A SPA or separate API would add build and state complexity for one Manager.
+- **Drizzle** gives typed schema and SQL migrations aligned with PostgreSQL-only transactions;
+  no second data store or query layer is introduced.
+- **Thin Telegram adapter** keeps the Gateway seam small and fully fakeable, covering only the
+  methods the flows call.
+- **30 × 24-hour Revision Window** matches the architecture's whole 24-hour Deadline framing and
+  keeps boundary math deterministic; the calendar-month alternative was rejected for month-end
+  and time-zone complexity.
+- **Fee before confirmation** prevents scheduling unpaid revision work; payment is verified at the
+  same confirmation gate that spends the free entitlement.
+- **Ready notice immediately** lets the Customer pay as soon as the package exists instead of
+  waiting for the Deadline; Deadline timers still flag overdue work.
+- **No Draft expiry** avoids surprise loss of intake and extra jobs; the Customer (and Manager)
+  can cancel a Draft to free the slot.
+- **Explicit refunds** keep irreversible Telegram refunds under Manager judgment; cancellation and
+  money movement stay separate facts.
+- **In Revision excluded from the slot** (DS15) avoids deadlocking confirmation when a Customer
+  has already started a new Order after delivery; the glossary definition of Active Order and the
+  architecture text were amended accordingly.
+- **Fakes-only tests** (DS14) follow the user's choice; the trade-off is unverified SQL adapters,
+  mitigated by thin adapters, database constraints, and release smoke checks.
+
+## 7. Calculations
+
+All formulas are evaluated with the injected Clock and integer arithmetic; no floating Stars or
+locale-dependent parsing.
+
+- Quote: `base = degree === "professional_doctorate" ? 800 : 1000`;
+  `total = base + (rush ? 150 : 0)`;
+  `deposit = total / 2`; `finalPayment = total / 2`.
+  `total` is in {800, 950, 1000, 1150}; both halves are whole integers; `deposit + finalPayment = total`.
+- Order Deadline: `deadline = acceptedAt + (rush ? 3 : 7) × 24 × 60 × 60 × 1000 ms`.
+- Revision Window end: `windowEnd = firstDeliverableAt + 30 × 24 × 60 × 60 × 1000 ms`; free
+  eligibility requires `now <= windowEnd` (the exact boundary instant is inside the window).
+- Revision turnaround Deadline: `revisionDeadline = confirmedAt + 4 × 24 × 60 × 60 × 1000 ms`.
+- First Deliverable time: minimum `delivered_at` among Deliverable versions of the Order; later
+  versions never update it.
+- Overdue visibility: an Order is overdue when `now > deadline_at` and its state is In Progress
+  or Awaiting Final Payment; a Revision Request is overdue when `now > turnaround_deadline_at`
+  and status is Confirmed. Due jobs persist the missed flag at the due instant; the dashboard also
+  derives current overdue from the Clock.
+- Phone normalization: trim, remove spaces and hyphens, require leading `+`, check
+  `^\+[1-9]\d{7,14}$`; stored as `phone_e164`.
+- Display formatting: Stars and counts use Persian digits (`Intl.NumberFormat("fa-IR")`); dates
+  use Jalali calendar in `Asia/Tehran`; storage and comparisons use UTC instants.
+
+## 8. Scheduled jobs, failures and capacity
+
+No MCP servers, brokers, or caches exist in v1. The `jobs` table in PostgreSQL is the durable
+queue, and one in-process worker executes it.
+
+### 8.1 Job kinds
+
+| Kind | Purpose | Dedupe key | Retry policy |
+|------|---------|------------|--------------|
+| `telegram.send_message` | Deliver composed Persian bot message, ready notice, invoice message, or UI reply | Event-specific stable key (for example `order:<id>:ready`, `invoice:<id>:send`, `update:<updateId>:reply:1`) | Up to 8 attempts; exponential backoff from 5 s capped at 1 h; Telegram 429 honors `retry_after` |
+| `telegram.send_document` | Send Deliverable package (`file_id`) to Customer; forward revision `.docx` to Manager chat | `deliver:<orderId>:<version>`, `revision:<requestId>:docx:<fileUniqueId>` | Same as message |
+| `order.deadline_due` | Flag `deadline_missed_at` if Order is still In Progress/Awaiting Final Payment at Deadline | `order:<id>:deadline` | Up to 5 attempts, 1 min backoff |
+| `revision.deadline_due` | Flag `deadline_missed_at` if Revision Request is still Confirmed at turnaround deadline | `revision:<id>:deadline` | Up to 5 attempts, 1 min backoff |
+| `maintenance.cleanup` | Delete expired challenges/sessions and old done/failed job rows | `maintenance:<UTC date>` | Up to 3 attempts |
+
+Notifications composes wording and enqueues `telegram.*` jobs with deterministic dedupe keys;
+callers provide text only for conversational replies. Job handlers are idempotent: sending a
+document/message may be repeated if a response is lost (at-least-once delivery), and the handler
+marks the job done only after success. Permanent failure leaves status `failed` with
+`last_error`; customers/Manager can recover by re-requesting payment messages or re-sending the
+current deliverable from the bot, and the Manager can re-upload a package.
+
+### 8.2 Scheduler mechanics
+
+- On boot and every `SCHEDULER_INTERVAL_MS` (default 5 s), the worker tries a PostgreSQL
+  session-level advisory lock with a fixed constant key; only the lock holder claims work
+  (single-instance discipline).
+- Claiming selects due `pending` jobs in a batch (max 20) with `FOR UPDATE SKIP LOCKED`, sets
+  `status = running`, `locked_until = now + timeout`, increments attempts, and commits before
+  executing. Stale `running` jobs whose `locked_until` passed are reclaimed.
+- Success sets `done` and `completed_at`; failure sets `pending` with the next `run_at` from the
+  retry policy or `failed` when attempts are exhausted.
+- `notifications` exposes an immediate flush after commit: the worker is nudged to attempt the
+  new job right away; if the attempt fails, the row stays durable for the next tick.
+- Graceful shutdown stops claiming, waits for the active job (bounded), releases the advisory
+  lock, and closes the pool.
+
+### 8.3 Failure matrix
+
+| Failure | Behavior |
+|---------|----------|
+| PostgreSQL unavailable | Webhook returns 5xx so Telegram retries; dashboard shows an error; scheduler retries later; no partial transaction commits. |
+| Telegram API down/slow | State already committed; outbound messages/documents stay queued and retry. Pre-checkout answer failure rejects payment in Telegram and the Customer retries. Login link or refund failure surfaces an error without changing local state (refund is recorded only after Telegram accepts). |
+| Process crash/restart | PostgreSQL state, jobs, challenges, and sessions survive; advisory lock is released; stale running jobs are reclaimed; stale temp files are cleaned at boot. Telegram retries unacknowledged updates; processed update ids are deduped. |
+| Duplicate/concurrent updates or actions | `telegram_updates` dedupe; unique constraints on charge id, applied payment, active slot, active revision, invoice target; guarded state updates; entitlement conditional spend. |
+| Invalid package / oversized upload | Persian error to Manager; temp file deleted; no Deliverable row; Telegram unattached message (if relay succeeded before DB failure) is harmless. |
+| Revision `.docx` rejected | Reply with Persian reason (wrong extension, empty document, text too long); no Revision content change. |
+| Telegram file reference inaccessible | Delivery job fails and retries, then `failed`; bytes are not on the VPS, so remedy is preserving destination messages (never delete them) and Manager re-upload as a new version if needed. |
+| Deadline missed | Flag + dashboard visibility; no auto-cancel, auto-refund, or state change. |
+| Lost Telegram response after send | At-least-once duplicate message/document possible; dedupe key prevents scheduled duplicates, not ambiguous retries. |
+
+### 8.4 Capacity assumptions
+
+Version 1 serves one Manager and the small shop's low request volume on one VPS: one Node process,
+one PostgreSQL instance, one scheduler worker, one concurrent package upload at a time (50 MB
+max temp), and low tens of concurrent chats. Fastify handles webhook and dashboard requests
+concurrently; database transactions stay short and never span file uploads or Telegram sends.
+The design does not support multiple app instances without moving scheduler locking to distributed
+leasing and reviewing webhook routing (architecture evolution trigger).
+
+## 9. Application API contracts
+
+### 9.1 HTTP edge
+
+All dashboard POST actions are form-encoded except the package upload (multipart field
+`package`), require a valid session and `csrf_token`, and respond with 303 redirect-after-post
+or re-rendered page with Persian error on guard failure.
+
+| Method & path | Auth | Purpose |
+|---------------|------|---------|
+| `POST /telegram/webhook` | Telegram secret header | Receive updates (message, callback_query, pre_checkout_query); 200 after durable handling |
+| `GET /manager/login` | Public | Login page with "ارسال لینک ورود" button |
+| `POST /manager/login/request` | Public, rate-limited | Create challenge and send one-time link via bot to Manager chat |
+| `GET /manager/login/verify?token=...` | Public | Consume challenge, set session cookie, redirect to `/manager/orders` |
+| `POST /manager/logout` | Session + CSRF | Delete session and clear cookie |
+| `GET /manager/orders` | Session | Orders queue/list with state, Deadline, overdue markers, payment summary, filters (awaiting acceptance, active, delivered, cancelled) |
+| `GET /manager/orders/:orderId` | Session | Order detail: customer phone, details, Title, state, Deadline, Payments/refunds, Deliverable versions, Revision Requests, actions |
+| `POST /manager/orders/:orderId/accept` | Session + CSRF | Accept Order (Awaiting Acceptance → In Progress) |
+| `POST /manager/orders/:orderId/cancel` | Session + CSRF | Cancel Order in allowed states |
+| `POST /manager/orders/:orderId/deliverable` | Session + CSRF | Upload/relay `proposal.zip`: first ready, replacement before payment, or revision fulfilment |
+| `POST /manager/payments/:paymentId/refund` | Session + CSRF | Refund a Payment through Telegram and record it |
+| `GET /manager/revisions` | Session | Submitted and Confirmed Revision Requests queue with Order link, content indicator, fee state, turnaround/overdue |
+| `POST /manager/revisions/:revisionId/confirm` | Session + CSRF | Confirm Revision Request (free or paid path), start turnaround, move Order to In Revision |
+
+### 9.2 Webhook update mapping
+
+Accepted updates: `message` (text, contact, document, successful_payment), `callback_query`,
+`pre_checkout_query`; other types are marked processed without side effects. The handler never
+logs raw update bodies. Callback data is short and fits Telegram's 64-byte limit; IDs are UUIDs.
+
+### 9.3 Bot conversation contract
+
+Main menu (reply keyboard): `فروشگاه` | `سفارش‌های من` | `پشتیبانی` | `اطلاعات کاربری`.
+
+- Unverified chat: `برای استفاده از فروشگاه، شمارهٔ موبایل خود را با دکمهٔ زیر به اشتراک بگذارید.`
+  with contact button `اشتراک شمارهٔ موبایل`; all other inputs re-prompt verification.
+- `فروشگاه`: shows `نگارش پروپوزال` → declaration screen with inline button
+  `متن را خوانده و مفاد آن را می‌پذیرم` (callback `decl:accept`). Accepting creates Draft and
+  enters intake:
+  1. `نام دانشگاه محل تحصیل خود را بنویسید.` (text)
+  2. `لطفا مقطع تحصیلی خود را انتخاب کنید.` (inline: `دکتری حرفه‌ای` / `دکتری تخصصی بالینی`)
+  3. Major selection for the chosen Degree (inline with the five allowed labels)
+  4. `عنوان پروپوزال خود را بنویسید.` (text)
+  5. Rush choice (inline: عادی / `عجله دارم` +150 Stars) → quote shown; `total`,
+     `deposit`, `finalPayment` in Persian digits; Deposit payment message with URL button.
+- `سفارش‌های من`: lists the Customer's Orders with Persian state labels; selecting an Order
+  shows details and state-appropriate actions: `ادامهٔ سفارش`, `لغو پیش‌نویس`, `ویرایش عنوان`,
+  `پرداخت پیش‌پرداخت`, `پرداخت تسویه`, `درخواست بازنگری`, `ویرایش درخواست بازنگری`,
+  `پس گرفتن درخواست`, `دریافت فایل‌ها` (re-sends current Deliverable). Payment actions resend
+  the stored invoice message (or ensure the invoice first).
+- Title edit: only in Draft / Awaiting Acceptance; `edit_title` captures the new text through
+  Orders.updateTitle; after acceptance the action is hidden and a stale callback is rejected with
+  a Persian message.
+- Revision intake: from a Delivered Order with no active Revision Request, `درخواست بازنگری`
+  sets step `revision_intake` and asks for text or a `.docx`. The first content creates the
+  Submitted request; subsequent text/document messages while Submitted replace text and/or the
+  single document (at least one remains). The bot shows fee state and payment action when
+  required; a `.docx` is forwarded to the Manager chat via job. Withdrawing clears the intake
+  step.
+- `پشتیبانی`: shows configured `SUPPORT_USERNAME`, `SUPPORT_EMAIL`, and `CHANNEL_URL`.
+  `اطلاعات کاربری`: shows the verified phone and a short profile summary.
+- Conversation state (`bot_conversations`) stores only `step`, `draft_order_id`, and
+  `revision_request_id`; partial intake values live in the Draft Order, so restart/resume works
+  from any missing field. Menu buttons remain available during intake; `/start` shows the menu
+  (or verification) without deleting a Draft. Stale callbacks whose target is no longer in the
+  required state receive a Persian explanation without side effects.
+
+### 9.4 Internal module interfaces and error model
+
+Guards throw typed domain errors (`DomainError` with a code); adapters map codes to Persian copy.
+Representative codes: `CUSTOMER_UNVERIFIED`, `ORDER_ACTIVE_EXISTS`, `ORDER_INCOMPLETE`,
+`INVALID_STATE_TRANSITION`, `TITLE_LOCKED`, `PAYMENT_REQUIRED`, `REVISION_ACTIVE_EXISTS`,
+`REVISION_NOT_EDITABLE`, `REVISION_FEE_UNPAID`, `PACKAGE_INVALID`, `PACKAGE_TOO_LARGE`,
+`DOCX_INVALID`, `AUTH_INVALID`, `INVALID_INPUT`.
+
+Key interfaces (shapes only; invariants live in the modules):
+
+```ts
+// Ordering
+interface Pricing {
+  quote(input: { degree: Degree; rush: boolean }): Quote; // { totalStars, depositStars, finalPaymentStars }
+}
+interface Orders {
+  createDraft(customerPhone: string): Promise<Order>;
+  updateDraft(orderId: string, patch: Partial<{ university: string; degree: Degree; major: Major;
+    title: string; rush: boolean }>): Promise<Order>;
+  updateTitle(orderId: string, title: string): Promise<Order>;
+  recordDepositSettled(orderId: string): Promise<Order>;
+  accept(orderId: string): Promise<Order>;
+  attachReadyDeliverable(orderId: string): Promise<Order>;
+  recordFinalPayment(orderId: string): Promise<Order>;
+  enterRevision(orderId: string): Promise<Order>;
+  completeRevision(orderId: string): Promise<Order>;
+  cancel(orderId: string, actor: "customer" | "manager"): Promise<Order>;
+  markDeadlineMissed(orderId: string): Promise<void>;
+  get(orderId: string): Promise<Order | null>;
+  listForCustomer(phone: string): Promise<Order[]>;
+  findActiveForCustomer(phone: string): Promise<Order | null>;
+  listForDashboard(filter?: OrderFilter): Promise<Order[]>;
+}
+
+// Payments
+interface Payments {
+  getInvoiceForTarget(target: InvoiceTarget): Promise<Invoice | null>;
+  createInvoice(input: { id: string; target: InvoiceTarget; amountStars: number;
+    link: string; payload: string }): Promise<Invoice>;
+  findInvoiceByPayload(payload: string): Promise<Invoice | null>;
+  recordSuccessfulPayment(obs: PaymentObservation): Promise<{ payment: Payment; isNew: boolean }>;
+  markApplied(paymentId: string): Promise<void>;
+  findApplied(target: InvoiceTarget): Promise<Payment | null>; // unrefunded applied
+  recordRefund(paymentId: string): Promise<void>;
+  listForOrder(orderId: string): Promise<Payment[]>;
+}
+
+// Deliverables
+interface Deliverables {
+  preparePackage(path: string): Promise<TelegramDocumentRef>; // validate + relay; no DB writes
+  registerVersion(input: { orderId: string; ref: TelegramDocumentRef;
+    revisionRequestId?: string }): Promise<Deliverable>;
+  markDelivered(versionId: string): Promise<void>;
+  currentVersion(orderId: string): Promise<Deliverable>;
+  firstDeliveredAt(orderId: string): Promise<Date | null>;
+  listVersions(orderId: string): Promise<Deliverable[]>;
+}
+
+// Revisions
+interface Revisions {
+  submit(orderId: string, content: RevisionContent): Promise<RevisionRequest>;
+  updateContent(revisionRequestId: string, content: RevisionContent): Promise<RevisionRequest>;
+  withdraw(revisionRequestId: string): Promise<RevisionRequest>;
+  confirm(revisionRequestId: string,
+    input: { feePaymentId: string | null }): Promise<RevisionRequest>;
+  fulfil(revisionRequestId: string): Promise<RevisionRequest>;
+  markDeadlineMissed(revisionRequestId: string): Promise<void>;
+  get(revisionRequestId: string): Promise<RevisionRequest | null>;
+  findActiveForOrder(orderId: string): Promise<RevisionRequest | null>;
+  listForDashboard(): Promise<RevisionRequest[]>;
+}
+
+// Customer Registry and Manager Authentication
+interface CustomerRegistry {
+  verifyPhoneFromContact(input: { chatId: string; telegramUserId: string;
+    phoneNumber: string }): Promise<Customer>;
+  resolveByChat(chatId: string): Promise<Customer | null>;
+  requireByChat(chatId: string): Promise<Customer>;
+}
+interface ManagerAuthentication {
+  createChallenge(): Promise<{ rawToken: string; expiresAt: Date }>;
+  verifyChallenge(rawToken: string): Promise<{ rawSessionToken: string; csrfToken: string }>;
+  authenticate(rawSessionToken: string): Promise<ManagerSession | null>;
+  logout(rawSessionToken: string): Promise<void>;
+}
+
+// Scheduling and notifications
+interface JobScheduler {
+  schedule(job: { kind: string; dedupeKey: string; runAt: Date; payload: unknown;
+    maxAttempts?: number }): Promise<void>;
+  start(): void;
+  stop(): Promise<void>;
+}
+interface Notifications {
+  enqueueMessage(input: { chatId: string; text: string; replyMarkup?: ReplyMarkup;
+    dedupeKey: string }): Promise<void>;
+  enqueueDocument(input: { chatId: string; fileId: string; caption?: string;
+    dedupeKey: string }): Promise<void>;
+}
+```
+
+Application operations (entry points for adapters, each one `UnitOfWork.run`) include: verify
+contact, handle bot menu/callback/intake/title/revision updates, request login and verify login,
+accept/cancel Order, upload Deliverable (prepare outside transaction, register inside), confirm
+Revision, settle successful Payment, answer pre-checkout, refund Payment, withdraw/update
+Revision, and send current Deliverable on request. Tests target these operations and module
+interfaces with fakes.
+
+## 10. Security, audit, reports and recovery
+
+- **Edge security**: only Caddy exposes ports 80/443; app and PostgreSQL stay on the internal
+  Compose network. Caddy terminates TLS with automatic certificates. The webhook requires the
+  Telegram secret header; dashboard routes require a session; login routes are rate-limited and
+  single-use; all secrets are environment-only. Basic security headers are sent on dashboard
+  responses; HTML output escapes all dynamic values to prevent injection; bot text escapes
+  customer-provided values for HTML parse mode.
+- **Input trust**: Zod validates webhook payloads, form fields, phone numbers, content lengths,
+  and upload limits. Telegram `file_id` values are opaque references, never URLs fetched by the
+  server. Zip archives are inspected without extraction, avoiding path traversal and decompression
+  hazards. SQL goes through Drizzle parameterization; no raw string concatenation of user input.
+- **Audit trail**: business tables retain timestamps, state, Payment charge ids, applied/refunded
+  markers, Deliverable version metadata, and Revision lifecycle timestamps, which form the
+  operational audit record. pino logs record request/job ids, operation, error codes, and state
+  changes without PII. No separate audit table or event sourcing exists in v1; no reporting or
+  export feature is included.
+- **Backups and recovery**: Caddy and PostgreSQL data live in named volumes. A daily `pg_dump`
+  (`-Fc`) runs from the host/ops timer to storage outside the container volume, retained for at
+  least 14 days (recommended); secrets are backed up separately (not in the dump). Restore
+  procedure: stop `app`, restore the dump into a fresh database with `pg_restore`, run
+  migrations if needed, start `app`, verify login page, webhook secret validation, and a dashboard
+  list. RPO is the backup interval (≤ 24 h); RTO is roughly the restore time (< 1 h for a small
+  shop). Telegram file bytes are not backed up by the system; destination-chat messages are kept
+  undeleted so file references remain valid. Temp files are never backed up.
+- **Incident handling**: rotate `TELEGRAM_BOT_TOKEN` and `TELEGRAM_WEBHOOK_SECRET` together with
+  `setWebhook`, revoke dashboard sessions by deleting `manager_sessions`, and restore the database
+  if corruption is suspected. Telegram charge ids support reconciliation with the bot's Stars
+  payment history.
+
+## 11. Deployment and operations
+
+### 11.1 Docker Compose services
+
+| Service | Image / build | Role | Storage / exposure |
+|---------|---------------|------|--------------------|
+| `app` | Multi-stage Dockerfile on `node:24-bookworm-slim` running `node dist/app/server.js` | Fastify + scheduler | Internal network only; `TEMP_DIR` ephemeral; env from `.env` (not committed) |
+| `db` | `postgres:17-alpine` | PostgreSQL system of record | Named volume `pgdata`; healthcheck `pg_isready`; not published |
+| `caddy` | `caddy:2` with Caddyfile | Automatic HTTPS, reverse proxy to `app:3000` and container health probe to `/manager/login` | Ports 80/443; volumes `caddy_data`, `caddy_config` |
+
+Docker logs use rotation (`json-file`, `max-size`, `max-file`). The app has no host volume except
+optional ephemeral temp; PostgreSQL data is never stored in the app container.
+
+### 11.2 Configuration and one-time setup
+
+- Copy `.env.example` to `.env` on the VPS with file mode `600`; fill the variables listed in
+  §2.1; set the domain in the Caddyfile.
+- Build and start: `docker compose up -d db`, run migrations with
+  `docker compose run --rm app node dist/ops/migrate.js`, then
+  `docker compose up -d app caddy`.
+- Register the Telegram webhook once with
+  `docker compose run --rm app node dist/ops/set-webhook.js`, which calls Telegram's
+  `setWebhook` for `${DASHBOARD_BASE_URL}/telegram/webhook` with
+  `secret_token = TELEGRAM_WEBHOOK_SECRET` and allowed updates
+  `message`, `callback_query`, `pre_checkout_query`. The Manager must have pressed Start in
+  the bot chat so the bot can send login links, and the bot must have posting rights in the
+  destination chat.
+- Stars must be enabled for the bot; `TELEGRAM_MANAGER_CHAT_ID` is the pre-registered Manager
+  chat; `TELEGRAM_DELIVERY_CHAT_ID` is the private destination chat that must never have its
+  referenced messages deleted.
+
+### 11.3 Release and operations
+
+- Release flow: back up PostgreSQL → build the new image → run migrations as a one-off step
+  (forward-only) → recreate `app` (`docker compose up -d app`) → smoke-check
+  `/manager/login` and `getWebhookInfo` → verify scheduler startup and one job tick. Rollback
+  uses the previous image and restores the backup if a migration is incompatible.
+- Daily operations: verify backup exists and timestamp is fresh; check container health; inspect
+  logs for `failed` jobs and webhook 5xx bursts; the dashboard surfaces overdue Orders and
+  Revision Requests for Manager action. `maintenance.cleanup` removes expired auth artifacts and
+  old job rows.
+- Runbook actions: send Manager login link from the login page; inspect failed jobs via SQL/logs
+  (redacted); re-send payment messages or current Deliverable from the Customer bot; re-upload a
+  corrected Deliverable version; explicit refund per Payment; rotate bot token and webhook secret;
+  restore database from backup. 

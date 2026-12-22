@@ -19,10 +19,10 @@ _Persian equivalent term_: **سفارش**
 _Avoid_: `خرید`, `تراکنش`, `آیتم`, `محصول`
 
 **Active Order**:
-An Order that occupies the Customer's single allowed slot, that is, any Order that is neither Delivered nor Cancelled.
+An Order that occupies the Customer's single allowed slot, that is, any Order in Draft, Awaiting Acceptance, In Progress, or Awaiting Final Payment; a Delivered, In Revision, or Cancelled Order does not occupy the slot.
 _Avoid_: `Open order`, `Running order`, `Current order`
 _Persian equivalent term_: **سفارش فعال**
-سفارشی که جایگاه تکِ مجاز مشتری را اشغال می‌کند؛ یعنی هر سفارشی که نه تحویل‌شده است و نه لغوشده.
+سفارشی که جایگاه تکِ مجاز مشتری را اشغال می‌کند؛ یعنی هر سفارشی که در یکی از حالت‌های پیش‌نویس، در انتظار تأیید مدیر، در حال نگارش یا در انتظار تسویه است. سفارش تحویل‌شده، در حال بازنگری یا لغوشده جایگاه را اشغال نمی‌کند.
 _Avoid_: `سفارش باز`, `سفارش جاری`
 
 **Service**:

@@ -148,8 +148,9 @@ are needed. Scheduling and Notifications reach the Customer only through the Tel
   settlement (Draft → Awaiting Acceptance), accept (Awaiting Acceptance → In Progress, fixing the
   Deadline), attach Deliverable readiness (In Progress → Awaiting Final Payment), record Final Payment
   (Awaiting Final Payment → Delivered), enter revision (Delivered → In Revision), complete revision
-  (In Revision → Delivered), and cancel. It enforces one Active Order per Customer (an Order that is
-  neither Delivered nor Cancelled), that Title is editable only until acceptance, and that transitions
+  (In Revision → Delivered), and cancel. It enforces one Active Order per Customer (an Order in
+  Draft, Awaiting Acceptance, In Progress, or Awaiting Final Payment; Delivered, In Revision, and
+  Cancelled Orders do not occupy the slot), that Title is editable only until acceptance, and that transitions
   occur only from their valid source states. It depends on Pricing and the persistence seam; it accepts
   Clock as a dependency for Deadlines.
 
@@ -262,7 +263,8 @@ are needed. Scheduling and Notifications reach the Customer only through the Tel
    email address, and Channel link.
 7. **Cancellation and terminal states.** Cancelled is reachable only through an explicit Manager action
    when an Order will not be fulfilled; reaching Delivered or Cancelled frees the Customer's single
-   Active Order slot. Automatic cancellation is not part of version 1 unless a specification defines it.
+   Active Order slot; entering In Revision does not occupy the Active Order slot. Automatic cancellation
+   is not part of version 1 unless a specification defines it.
 
 ## 7. Failure and availability boundaries
 
