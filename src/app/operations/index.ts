@@ -22,7 +22,7 @@ export interface ReplyMarkup {
 
 export interface TelegramUpdate {
   updateId: number;
-  kind: "message" | "callback_query" | "pre_checkout_query";
+  kind: "message" | "callback_query" | "pre_checkout_query" | "successful_payment";
   chatId: string;
   userId: string;
   text?: string;
@@ -31,6 +31,8 @@ export interface TelegramUpdate {
   currency?: string;
   totalAmount?: number;
   invoicePayload?: string;
+  telegramPaymentChargeId?: string;
+  providerPaymentChargeId?: string;
 }
 
 export interface OperationsGateway {
@@ -67,6 +69,14 @@ export interface OperationsScope {
   };
   orders: Orders;
   payments: Payments;
+  scheduler: {
+    schedule(job: {
+      kind: string;
+      dedupeKey: string;
+      runAt: Date;
+      payload: unknown;
+    }): Promise<void>;
+  };
 }
 
 export interface UnitOfWork {
@@ -78,6 +88,7 @@ export interface OperationsDependencies {
   gateway: OperationsGateway;
   clock: { now(): Date };
   idSource: { next(): string };
+  logger?: { warn(...args: unknown[]): void };
 }
 
 const SHOP_TEXT = [
@@ -159,16 +170,26 @@ function quoteText(order: Order): string {
 
 function isCompleteDraft(
   order: Order | null,
-): order is Order & { totalStars: number; depositStars: number } {
+): order is Order & {
+  totalStars: number;
+  depositStars: number;
+  finalPaymentStars: number;
+} {
   return (
     order !== null &&
     order.state === "draft" &&
+    order.university !== null &&
+    order.degree !== null &&
+    order.major !== null &&
+    order.title !== null &&
+    typeof order.rush === "boolean" &&
     order.totalStars !== null &&
-    order.depositStars !== null
+    order.depositStars !== null &&
+    order.finalPaymentStars !== null
   );
 }
 
-export function createOperations({ uow, gateway, idSource }: OperationsDependencies) {
+export function createOperations({ uow, gateway, clock, idSource, logger }: OperationsDependencies) {
   function send(chatId: string, text: string, replyMarkup?: ReplyMarkup) {
     return gateway.sendMessage({ chatId, text, replyMarkup });
   }
@@ -412,9 +433,88 @@ export function createOperations({ uow, gateway, idSource }: OperationsDependenc
     return gateway.answerPreCheckoutQuery({ preCheckoutQueryId, ok: true });
   }
 
+  async function handleSuccessfulPayment(update: TelegramUpdate) {
+    await uow.run(async (scope) => {
+      const invoice = await scope.payments.findInvoiceByPayload(update.invoicePayload ?? "");
+      if (!invoice) {
+        logger?.warn({
+          event: "payment_anomaly",
+          reason: "unknown_invoice_payload",
+          invoicePayload: update.invoicePayload,
+          telegramPaymentChargeId: update.telegramPaymentChargeId,
+        });
+        return;
+      }
+
+      const recorded = await scope.payments.recordSuccessfulPayment({
+        id: idSource.next(),
+        orderId: invoice.orderId,
+        revisionRequestId: invoice.revisionRequestId,
+        purpose: invoice.purpose,
+        amountStars: update.totalAmount ?? 0,
+        telegramPaymentChargeId: update.telegramPaymentChargeId ?? "",
+        providerPaymentChargeId: update.providerPaymentChargeId ?? "",
+        telegramUserId: update.userId,
+        paidAt: clock.now(),
+      });
+      if (!recorded.isNew) return;
+
+      if (update.currency !== "XTR" || update.totalAmount !== invoice.amountStars) {
+        logger?.warn({
+          event: "payment_anomaly",
+          reason: "invoice_mismatch",
+          paymentId: recorded.payment.id,
+          invoiceId: invoice.id,
+          orderId: invoice.orderId,
+        });
+        return;
+      }
+
+      const order = await scope.orders.get(invoice.orderId);
+      if (invoice.purpose !== "deposit" || !isCompleteDraft(order)) {
+        logger?.warn({
+          event: "payment_anomaly",
+          reason: "order_not_payable",
+          paymentId: recorded.payment.id,
+          invoiceId: invoice.id,
+          orderId: invoice.orderId,
+        });
+        return;
+      }
+
+      const applied = await scope.payments.findApplied({
+        orderId: order.id,
+        purpose: "deposit",
+      });
+      if (applied) {
+        logger?.warn({
+          event: "payment_anomaly",
+          reason: "deposit_already_applied",
+          paymentId: recorded.payment.id,
+          invoiceId: invoice.id,
+          orderId: invoice.orderId,
+        });
+        return;
+      }
+
+      await scope.payments.markApplied(recorded.payment.id);
+      await scope.orders.recordDepositSettled(order.id);
+      await scope.scheduler.schedule({
+        kind: "telegram.send_message",
+        dedupeKey: `order:${order.id}:deposit:paid`,
+        runAt: clock.now(),
+        payload: {
+          chatId: update.chatId,
+          text: "پرداخت پیش‌پرداخت شما ثبت شد و سفارش در انتظار تأیید مدیر است.",
+        },
+      });
+    });
+  }
+
   return {
     handleUpdate(update: TelegramUpdate) {
       if (update.kind === "pre_checkout_query") return handlePreCheckout(update);
+      if (update.kind === "successful_payment") return handleSuccessfulPayment(update);
       return update.kind === "callback_query" ? handleCallback(update) : handleMessage(update);
     },
     requestDepositPayment,

@@ -86,6 +86,7 @@ export interface DraftPatch {
 export interface Orders {
   createDraft(customerPhone: string): Promise<Order>;
   updateDraft(orderId: string, patch: DraftPatch): Promise<Order>;
+  recordDepositSettled(orderId: string): Promise<Order>;
   get(orderId: string): Promise<Order | null>;
   listForCustomer(customerPhone: string): Promise<Order[]>;
   findActiveForCustomer(customerPhone: string): Promise<Order | null>;
@@ -182,6 +183,42 @@ export function createOrders({ repository, pricing, clock, idSource }: OrdersDep
         next.finalPaymentStars = quote.finalPaymentStars;
       }
 
+      await repository.update(next);
+      return next;
+    },
+
+    async recordDepositSettled(orderId) {
+      const existing = await repository.getById(orderId);
+      if (!existing) {
+        throw new DomainError("ORDER_NOT_FOUND", "سفارش یافت نشد.");
+      }
+      if (existing.state !== "draft") {
+        throw new DomainError(
+          "INVALID_STATE_TRANSITION",
+          "فقط سفارش پیش‌نویس می‌تواند با پرداخت پیش‌پرداخت به انتظار تأیید مدیر برود.",
+        );
+      }
+      const complete =
+        existing.university !== null &&
+        existing.degree !== null &&
+        existing.major !== null &&
+        existing.title !== null &&
+        typeof existing.rush === "boolean" &&
+        existing.totalStars !== null &&
+        existing.depositStars !== null &&
+        existing.finalPaymentStars !== null;
+      if (!complete) {
+        throw new DomainError(
+          "ORDER_INCOMPLETE",
+          "سفارش شما هنوز کامل نشده است و قابل پرداخت نیست.",
+        );
+      }
+
+      const next: Order = {
+        ...existing,
+        state: "awaiting_acceptance",
+        updatedAt: clock.now(),
+      };
       await repository.update(next);
       return next;
     },
