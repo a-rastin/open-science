@@ -3,3 +3,79 @@ name: index
 ---
 
 # Index.md
+
+## 0
+
+## 1
+
+## 2
+
+## 3
+
+## 4
+
+## 5
+
+## 6
+
+## 7
+
+## 8
+
+## 9
+
+## A
+
+## B
+
+## C
+
+## D
+
+## E
+
+## F
+
+## G
+
+## H
+
+## I
+
+## J
+
+## K
+
+## L
+
+## M
+
+## N
+
+## O
+
+- [ordering.md](ordering.md) — frozen quotes, and the even-total halves rule
+
+## P
+
+## Q
+
+## R
+
+## S
+
+## T
+
+- [toolchain.md](toolchain.md) — npm lockfile against DS1's pnpm
+
+## U
+
+## V
+
+## W
+
+## X
+
+## Y
+
+## Z
