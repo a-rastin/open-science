@@ -1,1 +1,236 @@
-# glossary.md
+# Open Science
+
+Open Science (اوپن ساینس) is a Persian-language shop that sells academic research services to university students through a Telegram bot.
+
+## Language
+
+**Customer**:
+A person who buys services from the shop, identified by the verified mobile phone number linked to their Telegram account.
+_Avoid_: `User`, `Account`, `Client`, `Buyer`
+_Persian equivalent term_: **مشتری**
+کسی که از فروشگاه خدمت می‌خرد و با شماره موبایل تأییدشدهٔ حساب تلگرامش شناخته می‌شود.
+_Avoid_: `کاربر`, `اکانت`, `خریدار`
+
+**Order**:
+The single engagement that binds one customer to one service, carrying one price, one deadline, and one lifecycle.
+_Avoid_: `Purchase`, `Transaction`, `Item`, `Product`, `Cart item`
+_Persian equivalent term_: **سفارش**
+تعهد به انجام یک خدمت برای یک مشتری که یک قیمت، یک مهلت و یک چرخهٔ حیات دارد.
+_Avoid_: `خرید`, `تراکنش`, `آیتم`, `محصول`
+
+**Active Order**:
+An Order that occupies the Customer's single allowed slot, that is, any Order that is neither Delivered nor Cancelled.
+_Avoid_: `Open order`, `Running order`, `Current order`
+_Persian equivalent term_: **سفارش فعال**
+سفارشی که جایگاه تکِ مجاز مشتری را اشغال می‌کند؛ یعنی هر سفارشی که نه تحویل‌شده است و نه لغوشده.
+_Avoid_: `سفارش باز`, `سفارش جاری`
+
+**Service**:
+A sellable unit of work the shop offers.
+_Avoid_: `Product`, `Plan`, `Package`, `Goods`
+_Persian equivalent term_: **خدمت**
+واحد کاری که فروشگاه می‌فروشد.
+_Avoid_: `محصول`, `پلن`, `بسته`
+
+**Proposal Writing**:
+The only Service offered in version 1: preparing a research proposal for a customer.
+_Avoid_: `Proposal` (when meaning the service), `Thesis writing`
+_Persian equivalent term_: **نگارش پروپوزال**
+تنها خدمت نسخهٔ ۱: تهیهٔ پروپوزال برای مشتری.
+_Avoid_: `پروپوزال‌نویسی` در معنای خدمت
+
+**Degree**:
+The academic level the customer is studying at; the valid values in version 1 are `دکتری حرفه‌ای` and `دکتری تخصصی بالینی`.
+_Avoid_: `Level`, `Grade`
+_Persian equivalent term_: **مقطع**
+سطح تحصیلی مشتری که در نسخهٔ ۱ یا «دکتری حرفه‌ای» است یا «دکتری تخصصی بالینی».
+_Avoid_: `سطح`, `پایه`
+
+**Major**:
+The field of study the customer is enrolled in; the allowed values depend on the Degree.
+_Avoid_: `Field`, `Course`, `Specialty`
+_Persian equivalent term_: **رشته**
+حوزهٔ تحصیلی مشتری که مقادیر مجازش به مقطع وابسته است.
+_Avoid_: `گرایش`, `دیسیپلین`
+
+**University**:
+The name of the institution the customer studies at, entered as free text.
+_Avoid_: `College`, `Institute`, `Faculty`
+_Persian equivalent term_: **دانشگاه**
+نام مؤسسهٔ محل تحصیل مشتری که به‌صورت متن آزاد نوشته می‌شود.
+_Avoid_: `دانشکده`, `مؤسسه`
+
+**Title**:
+The tentative title of the customer's proposal, editable until the Manager accepts the Order.
+_Avoid_: `Subject`, `Topic`
+_Persian equivalent term_: **عنوان**
+عنوان موقت پروپوزال مشتری که تا پذیرش سفارش توسط مدیر قابل ویرایش است.
+_Avoid_: `موضوع`
+
+**Deposit**:
+The first half of the Order total, paid to start the Order.
+_Avoid_: `Advance`, `Prepayment`, `Down payment`
+_Persian equivalent term_: **پیش‌پرداخت**
+نیمی از مبلغ کل سفارش که برای شروع سفارش پرداخت می‌شود.
+_Avoid_: `بیعانه`, `ودیعه`, `علی‌الحساب`
+
+**Final Payment**:
+The remaining half of the Order total, paid before the Deliverable is released.
+_Avoid_: `Second payment`, `Balance`, `Settlement`
+_Persian equivalent term_: **تسویه**
+نیمهٔ باقی‌ماندهٔ مبلغ سفارش که پیش از تحویل بستهٔ تحویل پرداخت می‌شود.
+_Avoid_: `پرداخت دوم`, `مانده`, `تسویه‌حساب`
+
+**Payment**:
+A successful transfer of Stars toward an Order, labelled with the purpose it settles; a refund is recorded on the same Payment.
+_Avoid_: `Transaction`, `Receipt`, `Invoice`, `Charge`, `Refund` (as a separate thing)
+_Persian equivalent term_: **پرداخت**
+انتقال موفق ستاره به‌سوی یک سفارش که با هدفی که تسویه می‌کند برچسب می‌خورد؛ بازپرداخت روی همان پرداخت ثبت می‌شود.
+_Avoid_: `تراکنش`, `فیش`, `صورت‌حساب`
+
+**Rush Order**:
+An Order that is delivered in three days instead of seven and carries a surcharge on its total.
+_Avoid_: `Express`, `Fast`, `Urgent`
+_Persian equivalent term_: **سفارش فوری**
+سفارشی که در سه روز به‌جای هفت روز انجام می‌شود و بار مالی اضافه دارد.
+_Avoid_: `اکسپرس`, `فوری`
+
+**Star**:
+The Telegram payment unit; every price in the shop is a whole number of Stars.
+_Avoid_: `Coin`, `Credit`, `Token`, `Toman`, `Rial`
+_Persian equivalent term_: **ستاره**
+واحد پرداخت تلگرام؛ همهٔ قیمت‌ها در فروشگاه عدد صحیحی از ستاره‌اند.
+_Avoid_: `سکه`, `اعتبار`, `تومان`, `ریال`
+
+**Deadline**:
+The moment by which the Deliverable is due, fixed as the Manager's acceptance plus a whole number of twenty-four hour periods.
+_Avoid_: `Duration`, `Turnaround`, `Due date`
+_Persian equivalent term_: **مهلت**
+لحظه‌ای که بستهٔ تحویل باید تا آن آماده باشد؛ برابر با لحظهٔ پذیرش مدیر به‌اضافهٔ تعدادی دورهٔ بیست‌وچهارساعته.
+_Avoid_: `ددلاین`, `زمان انجام`
+
+**Deliverable**:
+A versioned package of the four output files handed to the Customer for an Order; a Revision produces a new version and older versions are kept.
+_Avoid_: `Output`, `Final product`, `Files`, `Attachment`
+_Persian equivalent term_: **بستهٔ تحویل**
+بستهٔ نسخه‌دار چهار فایل خروجی که برای یک سفارش به مشتری تحویل داده می‌شود؛ هر بازنگری نسخهٔ تازه می‌سازد و نسخه‌های پیشین نگه داشته می‌شوند.
+_Avoid_: `خروجی`, `محصول نهایی`, `فایل‌ها`
+
+**Revision**:
+A formal request to change a delivered Deliverable, with a fixed turnaround and either a free entitlement or a charge.
+_Avoid_: `Edit`, `Correction`, `Modification`
+_Persian equivalent term_: **بازنگری**
+درخواست رسمی تغییر در بستهٔ تحویل‌شده که زمان انجام ثابت دارد و یا رایگان است یا هزینه دارد.
+_Avoid_: `ویرایش`, `اصلاح`
+
+**Revision Request**:
+The content a Customer submits for a Revision: free text and/or a single `.docx` file, at least one of the two, editable until the Manager confirms it.
+_Avoid_: `Feedback`, `Comment`
+_Persian equivalent term_: **درخواست بازنگری**
+محتوایی که مشتری برای بازنگری می‌فرستد: متن آزاد و/یا یک فایل `.docx`، دست‌کم یکی از این دو، که تا تأیید آن توسط مدیر قابل ویرایش است.
+_Avoid_: `کامنت`, `بازخورد`
+
+**Revision Window**:
+The one month after the first Deliverable of an Order during which a Revision is free; later Deliverables do not extend it.
+_Avoid_: `Warranty`, `Grace period`, `Support period`
+_Persian equivalent term_: **پنجرهٔ بازنگری**
+یک ماه پس از اولین بستهٔ تحویل سفارش که در آن بازنگری رایگان است؛ تحویل‌های بعدی آن را تمدید نمی‌کنند.
+_Avoid_: `گارانتی`, `دورهٔ پشتیبانی`
+
+**Free Revision Entitlement**:
+The single no-charge Revision an Order carries, usable only inside the Revision Window and spent when the Manager confirms a Revision Request.
+_Avoid_: `Free edit`, `Coupon`, `Quota`
+_Persian equivalent term_: **سهمیهٔ بازنگری رایگان**
+تنها بازنگری بی‌هزینهٔ هر سفارش که فقط داخل پنجرهٔ بازنگری قابل استفاده است و با تأیید مدیر بر درخواست بازنگری مصرف می‌شود.
+_Avoid_: `کوپن`, `سهمیه`
+
+**Revision Fee**:
+The fixed Stars amount charged for a Revision that the Free Revision Entitlement does not cover.
+_Avoid_: `Penalty`, `Extra charge`
+_Persian equivalent term_: **هزینهٔ بازنگری**
+مبلغ ثابت ستاره برای بازنگری‌ای که سهمیهٔ بازنگری رایگان پوشش نمی‌دهد.
+_Avoid_: `جریمه`, `هزینهٔ اضافه`
+
+**Manager**:
+The single operator role that accepts Orders, produces Deliverables, and confirms Revision Requests.
+_Avoid_: `Admin`, `Operator`, `Expert`, `Writer`
+_Persian equivalent term_: **مدیر**
+تنها نقش اپراتوری که سفارش‌ها را می‌پذیرد، بستهٔ تحویل را تهیه می‌کند و درخواست‌های بازنگری را تأیید می‌کند.
+_Avoid_: `ادمین`, `اپراتور`, `نویسنده`, `متخصص`
+
+**Draft**:
+The Order state in which the Customer is still filling in the order details and no Deposit has been paid.
+_Avoid_: `Incomplete`, `Pending`
+_Persian equivalent term_: **پیش‌نویس**
+حالت سفارش که مشتری هنوز جزئیات را تکمیل می‌کند و پیش‌پرداخت پرداخت نشده است.
+_Avoid_: `ناتمام`, `در انتظار`
+
+**Awaiting Acceptance**:
+The Order state after the Deposit is paid and before the Manager accepts the Order; the Title is still editable.
+_Avoid_: `Pending review`, `Submitted`
+_Persian equivalent term_: **در انتظار تأیید مدیر**
+حالت سفارش پس از پرداخت پیش‌پرداخت و پیش از پذیرش مدیر؛ عنوان هنوز قابل ویرایش است.
+_Avoid_: `در انتظار بررسی`
+
+**In Progress**:
+The Order state in which the Manager is producing the Deliverable and the Deadline is running.
+_Avoid_: `Working`, `Active`
+_Persian equivalent term_: **در حال نگارش**
+حالتی که مدیر مشغول تهیهٔ بستهٔ تحویل است و مهلت در جریان است.
+_Avoid_: `در حال انجام`
+
+**Awaiting Final Payment**:
+The Order state in which the Deliverable is ready but the Final Payment is unpaid, so nothing is released to the Customer.
+_Avoid_: `Ready`, `Awaiting settlement`
+_Persian equivalent term_: **در انتظار تسویه**
+حالتی که بستهٔ تحویل آماده است اما تسویه پرداخت نشده و چیزی به مشتری تحویل داده نمی‌شود.
+_Avoid_: `آماده`
+
+**Delivered**:
+The Order state in which the Final Payment is paid and the current Deliverable has been handed to the Customer.
+_Avoid_: `Finished`, `Completed`
+_Persian equivalent term_: **تحویل‌شده**
+حالتی که تسویه پرداخت شده و بستهٔ تحویل جاری به مشتری داده شده است.
+_Avoid_: `تمام‌شده`, `تکمیل‌شده`
+
+**In Revision**:
+The Order state in which a confirmed Revision Request is being worked on.
+_Avoid_: `Under revision`, `Reworking`
+_Persian equivalent term_: **در حال بازنگری**
+حالتی که درخواست بازنگری تأییدشده در حال انجام است.
+_Avoid_: `در حال اصلاح`
+
+**Cancelled**:
+The terminal Order state in which the Order will not be fulfilled.
+_Avoid_: `Aborted`, `Voided`, `Rejected`
+_Persian equivalent term_: **لغوشده**
+حالت پایانی سفارش که سفارش انجام نخواهد شد.
+_Avoid_: `باطل‌شده`, `رد‌شده`
+
+**Submitted**:
+The Revision Request status in which it waits for the Manager's confirmation and the Customer may still change or withdraw it.
+_Avoid_: `Pending`, `Open`
+_Persian equivalent term_: **ثبت‌شده**
+وضعیت درخواست بازنگری که منتظر تأیید مدیر است و مشتری هنوز می‌تواند آن را تغییر دهد یا پس بگیرد.
+_Avoid_: `باز`, `در انتظار`
+
+**Confirmed**:
+The Revision Request status in which the Manager has accepted it, the free entitlement is spent if it applied, and the four day turnaround has started.
+_Avoid_: `Accepted`, `Approved`
+_Persian equivalent term_: **تأییدشده**
+وضعیت درخواست بازنگری که مدیر آن را پذیرفته، سهمیهٔ رایگان در صورت وجود مصرف شده و مهلت چهارروزه آغاز شده است.
+_Avoid_: `پذیرفته‌شده`
+
+**Fulfilled**:
+The Revision Request status in which its result has been delivered as a new Deliverable version.
+_Avoid_: `Done`, `Closed`
+_Persian equivalent term_: **انجام‌شده**
+وضعیت درخواست بازنگری که نتیجه‌اش به‌صورت نسخهٔ تازهٔ بستهٔ تحویل تحویل داده شده است.
+_Avoid_: `بسته‌شده`
+
+**Withdrawn**:
+The Revision Request status in which the Customer took it back before the Manager confirmed it.
+_Avoid_: `Cancelled`, `Reverted`
+_Persian equivalent term_: **پس‌گرفته‌شده**
+وضعیت درخواست بازنگری که مشتری پیش از تأیید مدیر آن را پس گرفته است.
+_Avoid_: `لغوشده`
