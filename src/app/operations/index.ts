@@ -1,0 +1,306 @@
+import {
+  DEGREE_LABELS,
+  MAJOR_LABELS,
+  MAJORS_BY_DEGREE,
+  type Degree,
+  type Major,
+  type Order,
+  type Orders,
+} from "../../modules/ordering/index";
+
+export interface TelegramButton {
+  text: string;
+  callback_data: string;
+}
+
+export interface ReplyMarkup {
+  inline_keyboard: TelegramButton[][];
+}
+
+export interface TelegramUpdate {
+  updateId: number;
+  kind: "message" | "callback_query";
+  chatId: string;
+  userId: string;
+  text?: string;
+  data?: string;
+}
+
+export interface OperationsGateway {
+  sendMessage(input: {
+    chatId: string;
+    text: string;
+    replyMarkup?: ReplyMarkup;
+  }): Promise<{ messageId: number }>;
+}
+
+export interface Conversation {
+  step: string | null;
+  draftOrderId: string | null;
+}
+
+export interface OperationsScope {
+  customers: { requireByChat(chatId: string): Promise<{ phone: string }> };
+  conversations: {
+    get(chatId: string): Promise<Conversation | null>;
+    save(conversation: { chatId: string; step: string; draftOrderId: string }): Promise<void>;
+  };
+  orders: Orders;
+}
+
+export interface UnitOfWork {
+  run<T>(work: (scope: OperationsScope) => Promise<T>): Promise<T>;
+}
+
+export interface OperationsDependencies {
+  uow: UnitOfWork;
+  gateway: OperationsGateway;
+}
+
+const SHOP_TEXT = [
+  "فروشگاه",
+  "",
+  "سرویس موجود: نگارش پروپوزال",
+  "",
+  "پیش از شروع، لطفاً متن تعهدنامه را بخوانید. با زدن دکمهٔ «متن را خوانده و مفاد آن را می‌پذیرم» تأیید می‌کنید که متن را خوانده‌اید.",
+].join("\n");
+
+const UNIVERSITY_PROMPT = "نام دانشگاه محل تحصیل خود را بنویسید.";
+const DEGREE_PROMPT = "لطفا مقطع تحصیلی خود را انتخاب کنید.";
+const MAJOR_PROMPT = "رشتهٔ تحصیلی خود را انتخاب کنید.";
+const TITLE_PROMPT = "عنوان پروپوزال خود را بنویسید.";
+const RUSH_PROMPT = "زمان تحویل سفارش را انتخاب کنید.";
+
+const INVALID_INPUT_MESSAGE = "مقدار واردشده معتبر نیست. لطفاً دوباره تلاش کنید.";
+const ACTIVE_ORDER_EXISTS_MESSAGE = "سفارش فعال دیگری برای این مشتری وجود دارد.";
+const NO_DRAFT_MESSAGE = "پیش‌نویس فعالی برای شما یافت نشد. لطفاً از فروشگاه سفارش تازه بسازید.";
+
+const PERSIAN_DIGITS = "۰۱۲۳۴۵۶۷۸۹";
+
+function toPersianDigits(value: number): string {
+  return String(value).replace(/\d/g, (digit) => PERSIAN_DIGITS[Number(digit)]);
+}
+
+function isDomainError(error: unknown, code: string): boolean {
+  return error instanceof Error && (error as { code?: string }).code === code;
+}
+
+function declarationKeyboard(): ReplyMarkup {
+  return {
+    inline_keyboard: [[{ text: "متن را خوانده و مفاد آن را می‌پذیرم", callback_data: "decl:accept" }]],
+  };
+}
+
+function degreeKeyboard(): ReplyMarkup {
+  return {
+    inline_keyboard: (Object.keys(DEGREE_LABELS) as Degree[]).map((degree) => [
+      { text: DEGREE_LABELS[degree], callback_data: `degree:${degree}` },
+    ]),
+  };
+}
+
+function majorKeyboard(degree: Degree): ReplyMarkup {
+  return {
+    inline_keyboard: MAJORS_BY_DEGREE[degree].map((major: Major) => [
+      { text: MAJOR_LABELS[major], callback_data: `major:${major}` },
+    ]),
+  };
+}
+
+function rushKeyboard(): ReplyMarkup {
+  return {
+    inline_keyboard: [
+      [
+        { text: "عادی", callback_data: "rush:no" },
+        { text: "عجله دارم", callback_data: "rush:yes" },
+      ],
+    ],
+  };
+}
+
+function quoteText(order: Order): string {
+  return [
+    "پیش‌فاکتور سفارش شما:",
+    `مبلغ کل: ${toPersianDigits(order.totalStars ?? 0)} ستاره`,
+    `پیش‌پرداخت: ${toPersianDigits(order.depositStars ?? 0)} ستاره`,
+    `تسویه نهایی: ${toPersianDigits(order.finalPaymentStars ?? 0)} ستاره`,
+  ].join("\n");
+}
+
+export function createOperations({ uow, gateway }: OperationsDependencies) {
+  function send(chatId: string, text: string, replyMarkup?: ReplyMarkup) {
+    return gateway.sendMessage({ chatId, text, replyMarkup });
+  }
+
+  async function askUniversity(chatId: string, draftOrderId: string) {
+    await uow.run((scope) =>
+      scope.conversations.save({ chatId, step: "university", draftOrderId }),
+    );
+    await send(chatId, UNIVERSITY_PROMPT);
+  }
+
+  async function askDegree(chatId: string, draftOrderId: string) {
+    await uow.run((scope) => scope.conversations.save({ chatId, step: "degree", draftOrderId }));
+    await send(chatId, DEGREE_PROMPT, degreeKeyboard());
+  }
+
+  async function askTitle(chatId: string, draftOrderId: string) {
+    await uow.run((scope) => scope.conversations.save({ chatId, step: "title", draftOrderId }));
+    await send(chatId, TITLE_PROMPT);
+  }
+
+  async function askRush(chatId: string, draftOrderId: string) {
+    await uow.run((scope) => scope.conversations.save({ chatId, step: "rush", draftOrderId }));
+    await send(chatId, RUSH_PROMPT, rushKeyboard());
+  }
+
+  async function acceptDeclaration(chatId: string) {
+    let draft: Order;
+    try {
+      draft = await uow.run(async (scope) => {
+        const customer = await scope.customers.requireByChat(chatId);
+        return scope.orders.createDraft(customer.phone);
+      });
+    } catch (error) {
+      if (isDomainError(error, "ORDER_ACTIVE_EXISTS")) {
+        await send(chatId, ACTIVE_ORDER_EXISTS_MESSAGE);
+        return;
+      }
+      throw error;
+    }
+
+    await askUniversity(chatId, draft.id);
+  }
+
+  async function submitUniversity(chatId: string, draftOrderId: string, university: string) {
+    try {
+      await uow.run((scope) => scope.orders.updateDraft(draftOrderId, { university }));
+    } catch (error) {
+      if (!isDomainError(error, "INVALID_INPUT")) throw error;
+      await send(chatId, INVALID_INPUT_MESSAGE);
+      await send(chatId, UNIVERSITY_PROMPT);
+      return;
+    }
+
+    await askDegree(chatId, draftOrderId);
+  }
+
+  async function submitTitle(chatId: string, draftOrderId: string, title: string) {
+    try {
+      await uow.run((scope) => scope.orders.updateDraft(draftOrderId, { title }));
+    } catch (error) {
+      if (!isDomainError(error, "INVALID_INPUT")) throw error;
+      await send(chatId, INVALID_INPUT_MESSAGE);
+      await send(chatId, TITLE_PROMPT);
+      return;
+    }
+
+    await askRush(chatId, draftOrderId);
+  }
+
+  async function chooseDegree(chatId: string, draftOrderId: string, degree: string) {
+    let updated: Order;
+    try {
+      updated = await uow.run((scope) =>
+        scope.orders.updateDraft(draftOrderId, { degree: degree as Degree }),
+      );
+    } catch (error) {
+      if (!isDomainError(error, "INVALID_INPUT")) throw error;
+      await send(chatId, INVALID_INPUT_MESSAGE);
+      await send(chatId, DEGREE_PROMPT, degreeKeyboard());
+      return;
+    }
+
+    await uow.run((scope) => scope.conversations.save({ chatId, step: "major", draftOrderId }));
+    await send(chatId, MAJOR_PROMPT, majorKeyboard(updated.degree as Degree));
+  }
+
+  async function chooseMajor(chatId: string, draftOrderId: string, major: string) {
+    try {
+      await uow.run((scope) => scope.orders.updateDraft(draftOrderId, { major: major as Major }));
+    } catch (error) {
+      if (!isDomainError(error, "INVALID_INPUT")) throw error;
+      await send(chatId, INVALID_INPUT_MESSAGE);
+      return;
+    }
+
+    await askTitle(chatId, draftOrderId);
+  }
+
+  async function chooseRush(chatId: string, draftOrderId: string, choice: string) {
+    let updated: Order;
+    try {
+      updated = await uow.run((scope) =>
+        scope.orders.updateDraft(draftOrderId, { rush: choice === "yes" }),
+      );
+    } catch (error) {
+      if (!isDomainError(error, "INVALID_INPUT")) throw error;
+      await send(chatId, INVALID_INPUT_MESSAGE);
+      return;
+    }
+
+    await uow.run((scope) => scope.conversations.save({ chatId, step: "quote", draftOrderId }));
+    await send(chatId, quoteText(updated));
+  }
+
+  async function handleMessage(update: TelegramUpdate) {
+    const chatId = update.chatId;
+    const text = (update.text ?? "").trim();
+
+    if (text === "فروشگاه") {
+      await uow.run((scope) => scope.customers.requireByChat(chatId));
+      await send(chatId, SHOP_TEXT, declarationKeyboard());
+      return;
+    }
+
+    const conversation = await uow.run((scope) => scope.conversations.get(chatId));
+    const draftOrderId = conversation?.draftOrderId;
+    if (!draftOrderId) return;
+
+    if (conversation.step === "university") {
+      await submitUniversity(chatId, draftOrderId, text);
+      return;
+    }
+
+    if (conversation.step === "title") {
+      await submitTitle(chatId, draftOrderId, text);
+    }
+  }
+
+  async function handleCallback(update: TelegramUpdate) {
+    const chatId = update.chatId;
+    const [kind, value = ""] = (update.data ?? "").split(":");
+
+    if (kind === "decl") {
+      await acceptDeclaration(chatId);
+      return;
+    }
+
+    const conversation = await uow.run((scope) => scope.conversations.get(chatId));
+    const draftOrderId = conversation?.draftOrderId;
+    if (!draftOrderId) {
+      await send(chatId, NO_DRAFT_MESSAGE);
+      return;
+    }
+
+    if (kind === "degree") {
+      await chooseDegree(chatId, draftOrderId, value);
+      return;
+    }
+
+    if (kind === "major") {
+      await chooseMajor(chatId, draftOrderId, value);
+      return;
+    }
+
+    if (kind === "rush") {
+      await chooseRush(chatId, draftOrderId, value);
+    }
+  }
+
+  return {
+    handleUpdate(update: TelegramUpdate) {
+      return update.kind === "callback_query" ? handleCallback(update) : handleMessage(update);
+    },
+  };
+}

@@ -1,0 +1,247 @@
+export type Degree = "professional_doctorate" | "clinical_specialty_doctorate";
+
+export type Major =
+  | "medicine"
+  | "dentistry"
+  | "pharmacy"
+  | "internal_medicine"
+  | "general_surgery";
+
+export type OrderState =
+  | "draft"
+  | "awaiting_acceptance"
+  | "in_progress"
+  | "awaiting_final_payment"
+  | "delivered"
+  | "in_revision"
+  | "cancelled";
+
+export const SERVICE = "proposal_writing";
+
+export const DEGREE_LABELS: Record<Degree, string> = {
+  professional_doctorate: "دکتری حرفه‌ای",
+  clinical_specialty_doctorate: "دکتری تخصصی بالینی",
+};
+
+export const MAJOR_LABELS: Record<Major, string> = {
+  medicine: "پزشکی",
+  dentistry: "دندان پزشکی",
+  pharmacy: "داروسازی",
+  internal_medicine: "بیماری‌های داخلی",
+  general_surgery: "جراحی عمومی",
+};
+
+export const MAJORS_BY_DEGREE: Record<Degree, readonly Major[]> = {
+  professional_doctorate: ["medicine", "dentistry", "pharmacy"],
+  clinical_specialty_doctorate: ["internal_medicine", "general_surgery"],
+};
+
+export class DomainError extends Error {
+  readonly code: string;
+
+  constructor(code: string, message: string) {
+    super(message);
+    this.name = "DomainError";
+    this.code = code;
+  }
+}
+
+export interface Quote {
+  totalStars: number;
+  depositStars: number;
+  finalPaymentStars: number;
+}
+
+export interface Order {
+  id: string;
+  customerPhone: string;
+  service: typeof SERVICE;
+  state: OrderState;
+  declarationAcceptedAt: Date;
+  university: string | null;
+  degree: Degree | null;
+  major: Major | null;
+  title: string | null;
+  rush: boolean | null;
+  totalStars: number | null;
+  depositStars: number | null;
+  finalPaymentStars: number | null;
+  acceptedAt: Date | null;
+  deadlineAt: Date | null;
+  readyAt: Date | null;
+  deadlineMissedAt: Date | null;
+  cancelledAt: Date | null;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface DraftPatch {
+  university?: string;
+  degree?: Degree;
+  major?: Major;
+  title?: string;
+  rush?: boolean;
+}
+
+export interface Orders {
+  createDraft(customerPhone: string): Promise<Order>;
+  updateDraft(orderId: string, patch: DraftPatch): Promise<Order>;
+  get(orderId: string): Promise<Order | null>;
+  listForCustomer(customerPhone: string): Promise<Order[]>;
+  findActiveForCustomer(customerPhone: string): Promise<Order | null>;
+}
+
+export interface OrdersRepository {
+  insert(order: Order): Promise<void>;
+  update(order: Order): Promise<void>;
+  getById(orderId: string): Promise<Order | null>;
+  listByCustomer(customerPhone: string): Promise<Order[]>;
+  findActiveByCustomer(customerPhone: string): Promise<Order | null>;
+}
+
+export interface Pricing {
+  quote(input: { degree: Degree; rush: boolean }): Quote;
+}
+
+const BASE_STARS: Record<Degree, number> = {
+  professional_doctorate: 800,
+  clinical_specialty_doctorate: 1000,
+};
+
+const RUSH_SURCHARGE_STARS = 150;
+
+export function createPricing(): Pricing {
+  return {
+    quote({ degree, rush }) {
+      if (!Object.hasOwn(BASE_STARS, degree)) {
+        throw new DomainError("INVALID_INPUT", "مقطع تحصیلی معتبر نیست.");
+      }
+      const totalStars = BASE_STARS[degree] + (rush ? RUSH_SURCHARGE_STARS : 0);
+      const half = totalStars / 2;
+      return { totalStars, depositStars: half, finalPaymentStars: half };
+    },
+  };
+}
+
+export interface OrdersDependencies {
+  repository: OrdersRepository;
+  pricing: Pricing;
+  clock: { now(): Date };
+  idSource: { next(): string };
+}
+
+export function createOrders({ repository, pricing, clock, idSource }: OrdersDependencies): Orders {
+  return {
+    async createDraft(customerPhone) {
+      const now = clock.now();
+      const order: Order = {
+        id: idSource.next(),
+        customerPhone,
+        service: SERVICE,
+        state: "draft",
+        declarationAcceptedAt: now,
+        university: null,
+        degree: null,
+        major: null,
+        title: null,
+        rush: null,
+        totalStars: null,
+        depositStars: null,
+        finalPaymentStars: null,
+        acceptedAt: null,
+        deadlineAt: null,
+        readyAt: null,
+        deadlineMissedAt: null,
+        cancelledAt: null,
+        createdAt: now,
+        updatedAt: now,
+      };
+      await repository.insert(order);
+      return order;
+    },
+
+    async updateDraft(orderId, patch) {
+      const existing = await repository.getById(orderId);
+      if (!existing) {
+        throw new DomainError("ORDER_NOT_FOUND", "سفارش یافت نشد.");
+      }
+      if (existing.state !== "draft") {
+        throw new DomainError(
+          "INVALID_STATE_TRANSITION",
+          "اطلاعات سفارش فقط در حالت پیش‌نویس قابل ویرایش است.",
+        );
+      }
+
+      const next: Order = { ...existing, ...patch, updatedAt: clock.now() };
+      validateDraft(next);
+
+      if (isComplete(next)) {
+        const quote = pricing.quote({ degree: next.degree, rush: next.rush });
+        next.totalStars = quote.totalStars;
+        next.depositStars = quote.depositStars;
+        next.finalPaymentStars = quote.finalPaymentStars;
+      }
+
+      await repository.update(next);
+      return next;
+    },
+
+    get(orderId) {
+      return repository.getById(orderId);
+    },
+
+    listForCustomer(customerPhone) {
+      return repository.listByCustomer(customerPhone);
+    },
+
+    findActiveForCustomer(customerPhone) {
+      return repository.findActiveByCustomer(customerPhone);
+    },
+  };
+}
+
+function invalid(field: string): DomainError {
+  return new DomainError("INVALID_INPUT", `${field} معتبر نیست.`);
+}
+
+function validateDraft(order: Order): void {
+  if (order.university !== null) {
+    if (typeof order.university !== "string" || order.university.trim() === "" || order.university.length > 200) {
+      throw invalid("نام دانشگاه");
+    }
+  }
+
+  if (order.title !== null) {
+    if (typeof order.title !== "string" || order.title.trim() === "" || order.title.length > 500) {
+      throw invalid("عنوان پروپوزال");
+    }
+  }
+
+  if (order.degree !== null && !Object.hasOwn(MAJORS_BY_DEGREE, order.degree)) {
+    throw invalid("مقطع تحصیلی");
+  }
+
+  if (order.major !== null) {
+    if (order.degree === null || !MAJORS_BY_DEGREE[order.degree].includes(order.major)) {
+      throw invalid("رشتهٔ تحصیلی");
+    }
+  }
+
+  if (order.rush !== null && typeof order.rush !== "boolean") {
+    throw invalid("انتخاب عجله");
+  }
+}
+
+function isComplete(order: Order): order is Order & {
+  degree: Degree;
+  major: Major;
+  title: string;
+  rush: boolean;
+} {
+  return (
+    order.degree !== null &&
+    order.major !== null &&
+    order.title !== null &&
+    typeof order.rush === "boolean"
+  );
+}
