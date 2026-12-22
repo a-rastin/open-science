@@ -58,6 +58,8 @@ name: index
 
 ## P
 
+- [payments.md](payments.md) — link-before-record invoices, Deposit invoice reuse, and validation-only pre-checkout
+
 ## Q
 
 ## R
