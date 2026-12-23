@@ -58,15 +58,17 @@ allows only one invoice for that target.
 **Type:** decision
 **Status:** active
 **Evidence:** inferred
-**Source:** dev/specs/spec-02.md user story 23 and Implementation Decisions ("Payment observation and settlement"); dev/specs/spec-03.md user story 30 and Implementation Decisions ("Cancellation"); dev/system-design.md §4.3; `src/app/operations/index.ts` (`handlePreCheckout`); tests/tdd/spec-03-ticket-05-test-03.ts
+**Source:** dev/specs/spec-02.md user story 23 and Implementation Decisions ("Payment observation and settlement"); dev/specs/spec-03.md user story 30 and Implementation Decisions ("Cancellation"); dev/specs/spec-04.md user stories 23–25 and Implementation Decisions ("Final Payment invoice and pre-checkout"); dev/glossary.md (Deposit, Final Payment); dev/system-design.md §4.3; `src/app/operations/index.ts` (`handlePreCheckout`, `FINAL_PAYMENT_ALREADY_PAID_MESSAGE`); tests/tdd/spec-03-ticket-05-test-03.ts, tests/tdd/spec-04-ticket-03-test-03.ts, tests/tdd/spec-04-ticket-03-test-04.ts
 **Revisit when:** Telegram changes the pre-checkout guarantee, a payment method can be confirmed before completion, or another invoice purpose becomes payable
 
 Answering `pre_checkout_query` only checks that the payload resolves to an invoice, the querying
-Telegram user maps to the invoice Order's Customer, currency is `XTR`, amount equals the invoice's
-stored amount, the Order still accepts the invoice's purpose — a Deposit only in a complete Draft
-and a Final Payment only in Awaiting Final Payment — and no applied unrefunded Payment exists for
-that Order and purpose. It answers ok or a Persian rejection and changes no Order, Payment, or
-invoice state; only an observed `successful_payment` can record and apply the Deposit.
+Telegram user and querying chat both map to the invoice Order's Customer, currency is `XTR`,
+amount equals the invoice's stored amount, the Order still accepts the invoice's purpose — a
+Deposit only in a complete Draft and a Final Payment only in Awaiting Final Payment — and no
+applied unrefunded Payment exists for that Order and purpose. An already applied unrefunded
+payment is rejected with the glossary term for the purpose — `تسویه` for a Final Payment and
+`پیش‌پرداخت` for a Deposit. It answers ok or a Persian rejection and changes no Order, Payment, or
+invoice state; only an observed `successful_payment` can record and apply the payment.
 
 **Reason:** Telegram's pre-checkout query is permission to proceed with payment, not proof that
 Stars moved; the Customer can still cancel or the payment can fail after ok is answered. Marking
@@ -81,6 +83,38 @@ pre-checkout ok. Rejected because no verified payment has occurred yet; the Orde
 awaiting the Manager before any Stars were transferred, and a failed or abandoned payment would
 leave no verified record to reconcile. Trusting only the invoice's existence and amount was also
 rejected because a stale link for a cancelled or already-advanced Order would pass pre-checkout.
+
+## Pre-checkout treats the querying chat binding as part of Customer ownership
+
+**Id:** 3435f4de-317c-4249-98fb-f8d50b2439de
+**Type:** decision
+**Status:** active
+**Evidence:** inferred
+**Source:** dev/specs/spec-04.md user story 23 and Implementation Decisions ("Final Payment invoice and pre-checkout"); dev/system-design.md §4.3 ("Pre-checkout"); `src/app/operations/index.ts` (`handlePreCheckout`); tests/tdd/spec-04-ticket-03-test-01.ts, tests/tdd/spec-04-ticket-03-test-02.ts; tests/tdd/spec-02-ticket-02-test-02.ts
+**Revisit when:** pre-checkout updates no longer carry a chat id, Customers can own Orders without chat/user verification, or Telegram allows a rejection that names which identity check failed
+
+`handlePreCheckout` resolves both `customers.resolveByTelegramUser(update.userId)` and
+`customers.requireByChat(update.chatId)` and approves ownership only when the Order's
+`customerPhone` equals both resolved phones. An absent user binding, an unbound chat
+(`requireByChat` throwing `CUSTOMER_UNVERIFIED`), or a user or chat bound to another Customer
+all answer `ok=false` with the same Persian owner rejection and change no state; the
+`CUSTOMER_UNVERIFIED` throw is caught and folded into that rejection. Earlier pre-checkout
+test fixtures include the Customer's chat id.
+
+**Reason:** the spec defines ownership as the querying user belonging to a chat bound to the
+invoice's Customer, so the Telegram user id alone is not enough: a user bound to the Order's
+Customer could otherwise approve a payment while querying from a chat bound to a different
+Customer or from an unbound chat. Catching `CUSTOMER_UNVERIFIED` keeps the pre-checkout answer
+inline as the design requires; letting it throw would skip `answerPreCheckoutQuery` and turn an
+unverified chat into a webhook failure that Telegram retries. One owner message avoids revealing
+which binding is known or mismatched and preserves the side-effect-free rejection path.
+
+**Rejected alternative:** keep checking only `resolveByTelegramUser(update.userId)` (rejected
+because it ignores the querying chat's Customer binding), or let `CUSTOMER_UNVERIFIED` propagate
+or answer with a separate chat-specific message (rejected because the query must still be
+answered and binding details should not be disclosed). Making the chat check optional when
+`chatId` is missing was also rejected; the update shape carries `chatId`, and earlier
+pre-checkout tests were updated to supply it rather than weakening the check.
 
 ## Settlement commits Payment, Order advance, and confirmation job together
 
