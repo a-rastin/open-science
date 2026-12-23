@@ -29,6 +29,7 @@ export interface ServerDependencies {
   clock: ServerClock;
   orders?: Orders;
   payments?: Payments;
+  operations?: { acceptOrder(orderId: string): Promise<Order> };
 }
 
 export interface InjectRequest {
@@ -164,6 +165,24 @@ function parseForm(payload: string | undefined): URLSearchParams {
   return new URLSearchParams(payload ?? "");
 }
 
+function decodePathPart(value: string): string {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
+
+function flashFromCookies(cookies: Record<string, string>): string | undefined {
+  const rawFlash = cookies[FLASH_COOKIE];
+  if (!rawFlash) return undefined;
+  try {
+    return decodeURIComponent(rawFlash);
+  } catch {
+    return undefined;
+  }
+}
+
 export function createServer({
   config,
   managerAuth,
@@ -171,6 +190,7 @@ export function createServer({
   clock,
   orders,
   payments,
+  operations,
 }: ServerDependencies) {
   const attemptsByIp = new Map<string, number[]>();
 
@@ -318,11 +338,26 @@ ${listMarkup}`,
   async function orderDetailPage(
     session: { csrfToken: string },
     order: Order,
+    options: { flash?: string; error?: string } = {},
   ): Promise<InjectResponse> {
     const orderPayments = await orderPaymentRows(order.id);
     const overdue = isOrderOverdue(order, clock.now())
       ? '<p class="overdue">مهلت گذشته</p>'
       : "";
+    const flashBlock = options.flash
+      ? `<p class="flash">${escapeHtml(options.flash)}</p>\n`
+      : "";
+    const errorBlock = options.error
+      ? `<p class="error" role="alert">${escapeHtml(options.error)}</p>\n`
+      : "";
+    const acceptAction =
+      order.state === "awaiting_acceptance"
+        ? `<form method="post" action="/manager/orders/${encodeURIComponent(order.id)}/accept">
+<input type="hidden" name="csrf_token" value="${escapeHtml(session.csrfToken)}">
+<button type="submit">پذیرش سفارش</button>
+</form>
+`
+        : "";
     const degree =
       order.degree !== null ? DEGREE_LABELS[order.degree] : "—";
     const major = order.major !== null ? MAJOR_LABELS[order.major] : "—";
@@ -349,7 +384,7 @@ ${listMarkup}`,
     return dashboard(
       session,
       "جزئیات سفارش",
-      `${overdue}
+      `${flashBlock}${errorBlock}${overdue}
 <dl>
 <dt>شمارهٔ سفارش</dt><dd>${escapeHtml(order.id)}</dd>
 <dt>شمارهٔ موبایل مشتری</dt><dd>${escapeHtml(order.customerPhone)}</dd>
@@ -368,7 +403,7 @@ ${listMarkup}`,
 <dt>مهلت</dt><dd>${formatJalali(order.deadlineAt)}</dd>
 <dt>تاریخ لغو</dt><dd>${formatJalali(order.cancelledAt)}</dd>
 </dl>
-<section>
+${acceptAction}<section>
 <h2>پرداخت‌ها</h2>
 ${paymentMarkup}
 </section>`,
@@ -406,16 +441,7 @@ ${paymentMarkup}
       const cookies = parseCookies(headerValue(request.headers, "cookie"));
 
       if (method === "GET" && pathname === "/manager/login") {
-        let flash: string | undefined;
-        const rawFlash = cookies[FLASH_COOKIE];
-        if (rawFlash) {
-          try {
-            flash = decodeURIComponent(rawFlash);
-          } catch {
-            flash = undefined;
-          }
-        }
-        return loginPage(flash);
+        return loginPage(flashFromCookies(cookies));
       }
 
       if (method === "POST" && pathname === "/manager/login/request") {
@@ -455,17 +481,52 @@ ${paymentMarkup}
         if (method === "GET") {
           const detailMatch = /^\/manager\/orders\/([^/]+)$/.exec(pathname);
           if (detailMatch) {
-            let orderId: string;
-            try {
-              orderId = decodeURIComponent(detailMatch[1]);
-            } catch {
-              orderId = detailMatch[1];
-            }
+            const orderId = decodePathPart(detailMatch[1]);
             const order = orders ? await orders.get(orderId) : null;
             if (!order) {
               return render(404, "سفارش یافت نشد", "<p>سفارش مورد نظر یافت نشد.</p>");
             }
-            return orderDetailPage(session, order);
+            return orderDetailPage(session, order, {
+              flash: flashFromCookies(cookies),
+            });
+          }
+        }
+
+        if (method === "POST") {
+          const acceptMatch = /^\/manager\/orders\/([^/]+)\/accept$/.exec(pathname);
+          if (acceptMatch) {
+            const orderId = decodePathPart(acceptMatch[1]);
+            const submittedCsrf = parseForm(request.payload).get("csrf_token") ?? undefined;
+            if (!verifyCsrfToken(session.csrfToken, submittedCsrf)) {
+              return render(
+                400,
+                "درخواست نامعتبر است",
+                "<p>توکن امنیتی درخواست نامعتبر است. لطفاً صفحه را دوباره بارگذاری کنید.</p>",
+              );
+            }
+            if (!operations) {
+              return render(404, "یافت نشد", "<p>صفحهٔ درخواستی یافت نشد.</p>");
+            }
+            try {
+              const accepted = await operations.acceptOrder(orderId);
+              const flash = "سفارش با موفقیت پذیرفته شد.";
+              return redirect(`/manager/orders/${encodeURIComponent(accepted.id)}`, {
+                "set-cookie": `${FLASH_COOKIE}=${encodeURIComponent(flash)}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=60`,
+              });
+            } catch (error) {
+              const code = (error as { code?: string })?.code;
+              if (code === "ORDER_NOT_FOUND") {
+                return render(404, "سفارش یافت نشد", "<p>سفارش مورد نظر یافت نشد.</p>");
+              }
+              if (code !== "INVALID_STATE_TRANSITION") throw error;
+              const order = orders ? await orders.get(orderId) : null;
+              if (!order) {
+                return render(404, "سفارش یافت نشد", "<p>سفارش مورد نظر یافت نشد.</p>");
+              }
+              return orderDetailPage(session, order, {
+                error: "این عملیات در وضعیت فعلی سفارش مجاز نیست.",
+              });
+            }
           }
         }
 

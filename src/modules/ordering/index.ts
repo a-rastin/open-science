@@ -122,6 +122,7 @@ export interface Orders {
   updateDraft(orderId: string, patch: DraftPatch): Promise<Order>;
   updateTitle(orderId: string, title: string): Promise<Order>;
   recordDepositSettled(orderId: string): Promise<Order>;
+  accept(orderId: string): Promise<Order>;
   cancel(orderId: string, actor: "customer"): Promise<Order>;
   get(orderId: string): Promise<Order | null>;
   list(filter?: OrderListFilter): Promise<Order[]>;
@@ -132,6 +133,7 @@ export interface Orders {
 export interface OrdersRepository {
   insert(order: Order): Promise<void>;
   update(order: Order): Promise<void>;
+  updateIfState?(order: Order, expectedState: OrderState): Promise<boolean>;
   getById(orderId: string): Promise<Order | null>;
   listAll(): Promise<Order[]>;
   listByCustomer(customerPhone: string): Promise<Order[]>;
@@ -277,6 +279,42 @@ export function createOrders({ repository, pricing, clock, idSource }: OrdersDep
         updatedAt: clock.now(),
       };
       await repository.update(next);
+      return next;
+    },
+
+    async accept(orderId) {
+      const existing = await repository.getById(orderId);
+      if (!existing) {
+        throw new DomainError("ORDER_NOT_FOUND", "سفارش یافت نشد.");
+      }
+      if (existing.state !== "awaiting_acceptance") {
+        throw new DomainError(
+          "INVALID_STATE_TRANSITION",
+          "این عملیات در وضعیت فعلی سفارش مجاز نیست.",
+        );
+      }
+      const acceptedAt = clock.now();
+      const deadlineAt = new Date(
+        acceptedAt.getTime() + (existing.rush ? 3 : 7) * 24 * 60 * 60 * 1000,
+      );
+      const next: Order = {
+        ...existing,
+        state: "in_progress",
+        acceptedAt,
+        deadlineAt,
+        updatedAt: acceptedAt,
+      };
+      if (repository.updateIfState) {
+        const updated = await repository.updateIfState(next, "awaiting_acceptance");
+        if (!updated) {
+          throw new DomainError(
+            "INVALID_STATE_TRANSITION",
+            "این عملیات در وضعیت فعلی سفارش مجاز نیست.",
+          );
+        }
+      } else {
+        await repository.update(next);
+      }
       return next;
     },
 

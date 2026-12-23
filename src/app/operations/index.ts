@@ -508,6 +508,19 @@ export function createOperations({ uow, gateway, clock, idSource, logger }: Oper
     await send(chatId, DRAFT_CANCELLED_MESSAGE);
   }
 
+  async function acceptOrder(orderId: string) {
+    return uow.run(async (scope) => {
+      const accepted = await scope.orders.accept(orderId);
+      await scope.scheduler.schedule({
+        kind: "order.deadline_due",
+        dedupeKey: `order:${accepted.id}:deadline`,
+        runAt: accepted.deadlineAt!,
+        payload: { orderId: accepted.id },
+      });
+      return accepted;
+    });
+  }
+
   async function editTitle(chatId: string, orderId: string) {
     const owned = await loadOwnedOrder(chatId, orderId);
     if (!owned) return;
@@ -774,5 +787,6 @@ export function createOperations({ uow, gateway, clock, idSource, logger }: Oper
       return update.kind === "callback_query" ? handleCallback(update) : handleMessage(update);
     },
     requestDepositPayment,
+    acceptOrder,
   };
 }
