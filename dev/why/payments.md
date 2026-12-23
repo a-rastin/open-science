@@ -250,3 +250,97 @@ delete/void invoices when the Order is cancelled. Rejected because refund policy
 Manager action defined later and cancellation must be able to close an Order without touching
 Payments; deleting invoices would erase payment history and require Order cancellation to write
 another module's data.
+
+## Applied-unrefunded Payment uniqueness is enforced on update, not insert
+
+**Id:** 4cb967b7-56ff-452e-b600-8b23f05d6136
+**Type:** decision
+**Status:** active
+**Evidence:** inferred
+**Source:** dev/specs/spec-06.md user story 26 and Implementation Decisions ("Persistence invariants"); dev/tickets/spec-06/ticket-01.md; `src/modules/payments/index.ts` (`recordSuccessfulPayment`, `markApplied`); `tests/tdd/spec-02-ticket-04-harness.ts` (`FakePaymentsRepository.validatePayment`, `insertPayment`, `updatePayment`); `tests/tdd/spec-06-ticket-01-test-02.ts`; commit d65b6d6
+**Revisit when:** production code can insert an already-applied Payment, or repository inserts must enforce the applied-unrefunded invariant for non-Module callers
+
+`FakePaymentsRepository.validatePayment` always rejects non-positive or fractional
+`amountStars`, a `revisionRequestId` that is not set iff `purpose` is `revision_fee`, and a
+duplicate `telegramPaymentChargeId` on both insert and update. The "at most one applied
+unrefunded Payment per Order and purpose, and per Revision Request for `revision_fee`" check
+runs only from `updatePayment`, and only when the candidate has a non-null `appliedAt` and
+null `refundedAt`. `insertPayment` returns from validation before that check, so several
+unattached or already-applied rows for one target can be inserted directly without a conflict
+being raised. `Payments.recordSuccessfulPayment` always inserts with `appliedAt: null`, and
+eligibility plus `markApplied` (an update) is the only path that sets the applied marker, so the
+second applied attempt fails there as the ticket's test checks.
+
+**Reason:** recording a Telegram charge and applying it to a payment gate are separate steps;
+unattached extras and anomalies must remain recordable, and adding an applied row is the
+transition that can violate the one-applied-per-target invariant. Validating on update puts the
+guard at the repository seam behind `markApplied` (covering direct or repeated calls that skip
+the Operation's `findApplied` pre-check) without rejecting inserted rows that production never
+writes with `appliedAt` set. The trade-off is that a direct `insertPayment` of an already-applied
+row bypasses the uniqueness invariant; the ticket's repository invariant therefore holds for the
+apply transition rather than for every insertion path.
+
+**Rejected alternative:** enforce applied-unrefunded uniqueness on insert too, or rely only on
+Operations' `findApplied` check before `markApplied`. Insert-time enforcement was unnecessary
+because `recordSuccessfulPayment` always inserts unattached rows and fixture seeding uses a
+separate path; operation-only checking was rejected because the repository is the shared
+invariant seam and tests exercise `markApplied` directly.
+
+## Shared Payment fake permits one observed zero-Star Revision Fee mismatch
+
+**Id:** af60d4c7-ce33-4529-8192-a04eef7d48c1
+**Type:** workaround
+**Type:** constraint
+**Status:** open
+**Evidence:** inferred
+**Source:** dev/specs/spec-06.md user story 26 and Implementation Decisions ("Payment read model", "Persistence invariants"); dev/tickets/spec-06/ticket-01.md; `tests/tdd/spec-02-ticket-04-harness.ts` (`FakePaymentsRepository.validatePayment`); `tests/tdd/spec-05-ticket-04-test-03.ts`; `tests/tdd/spec-06-ticket-01-test-02.ts`; commit d65b6d6
+**Revisit when:** the earlier amount-mismatch test expectation or the positive-amount Payment invariant is reconciled, or observed zero-Star anomalies need a defined stored representation
+
+`FakePaymentsRepository.validatePayment` accepts `amountStars: 0` only when `purpose` is
+`revision_fee`, `appliedAt` is null, and `refundedAt` is null; every other non-positive or
+fractional amount throws. This preserves the existing spec-05 amount-mismatch test, which sends
+`totalAmount: 0` and expects an unattached Revision Fee Payment recorded with the observed
+`amountStars: 0`, while spec-06's positive whole-Star amount invariant rejects `0` for Deposit
+and other inserted Payments. Behavior is confirmed by the code and tests; the narrow scope's
+reason is inferred.
+
+**Reason:** the earlier test records the observed mismatch amount for refund visibility, and
+changing it or the operation's recorded amount was out of this ticket's scope; the narrow
+allowance lets the new invariant apply everywhere else without rewriting the earlier test. The
+tension remains open because the invariant says Payment amounts are positive whole Stars while
+the anomaly path still records the observed `totalAmount ?? 0` for any purpose, so a zero-Star
+Deposit or Final Payment mismatch would be rejected by the fake instead of stored.
+
+**Rejected alternative:** reject every non-positive amount uniformly, or update the earlier test
+and operation to reject or clamp a zero-Star mismatch. Rejecting uniformly breaks the
+established spec-05 expectation for observed mismatch recording; clamping or refusing zero
+would change which anomaly amounts are retained for refund without a specification decision.
+
+## Revision Fee payment state on Manager surfaces comes from all Order Payments, not findApplied
+
+**Id:** 24a72b5c-5de7-4d3a-b42c-ff124c73dbc5
+**Type:** decision
+**Status:** active
+**Evidence:** inferred
+**Source:** dev/specs/spec-06.md user stories 4 and 24 and Implementation Decisions ("Payment read model", "Modules and ownership"); dev/tickets/spec-06/ticket-01.md; `src/app/server.ts` (`revisionFeePaymentStateLabel`, `orderDetailPage`, `revisionsQueuePage`); `src/modules/payments/index.ts` (`paymentReadModel`, `PAYMENT_PURPOSE_LABELS`); `tests/tdd/spec-06-ticket-01-test-05.ts`; commit d65b6d6
+**Revisit when:** Payments gains a gate-state query distinguishing unpaid from refunded, or a Revision Request can need a different payment-state explanation
+
+The revisions queue and Order detail compute a Revision Fee payment label with
+`revisionFeePaymentStateLabel(request, orderPayments)`. A request with `feeRequired: false`
+renders `بدون نیاز به پرداخت`; otherwise the helper filters the Order's Payments to
+`purpose: "revision_fee"` and `revisionRequestId === request.id`, maps them through
+`paymentReadModel`, and renders `پرداخت‌شده` if any is applied, else `بازپرداخت‌شده` if any is
+refunded, else `پرداخت‌نشده`. The Order detail reuses its already loaded Order Payment list; the
+queue lists Payments for each request's Order.
+
+**Reason:** `Payments.findApplied` ignores refunded Payments and returns only one applied row, so
+rendering its result would show a refunded Revision Fee as never paid and leave the Manager
+unable to see why confirmation is blocked after a refund. Reading all Order Payments through the
+Payments read model preserves the refunded state and applied precedence (a replacement fee can be
+applied after an earlier one was refunded) while keeping labels and classification in Payments so
+Manager Console owns no money rules.
+
+**Rejected alternative:** reuse `Payments.findApplied` for the displayed state, or render the
+Order's raw Payment rows without per-request classification. Rejected because the gate query
+collapses refunded and unpaid into null, and per-surface raw filtering would duplicate Payment
+status labeling in Manager Console.
