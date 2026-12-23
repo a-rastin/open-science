@@ -344,3 +344,68 @@ Manager Console owns no money rules.
 Order's raw Payment rows without per-request classification. Rejected because the gate query
 collapses refunded and unpaid into null, and per-surface raw filtering would duplicate Payment
 status labeling in Manager Console.
+
+
+## Refund calls Payments directly and leaves Order and Revision state untouched
+
+**Id:** 10cc98ef-87f7-4b63-bcdf-dfaa368ea973
+**Type:** decision
+**Status:** active
+**Evidence:** inferred
+**Source:** dev/specs/spec-06.md user stories 12 and 18–21 and Implementation Decisions ("Modules and ownership", "Gate behavior and lifecycle separation"); dev/tickets/spec-06/ticket-02.md; `src/app/server.ts` (`POST /manager/payments/:paymentId/refund`); `src/modules/payments/index.ts` (`refundPayment`); `tests/tdd/spec-06-ticket-02-test-05.ts`; commit 485f331
+**Revisit when:** a refund must also change Order or Revision lifecycle state, or an Operations-level refund transition is added for cross-module coordination
+
+The Manager refund route validates the session and CSRF token, resolves the Payment and its Order, then
+calls `payments.refundPayment(paymentId)` directly rather than going through `Operations` or a
+UnitOfWork. Payments re-reads the Payment, rejects missing or already-refunded rows, calls the
+Telegram refunder with `telegramUserId` and `telegramPaymentChargeId`, and only after success
+writes `refundedAt` on the same row through `updatePayment`. The route then 303-redirects to the
+Order detail with a Persian flash, or re-renders the Order detail with a Persian error (502 for
+`PAYMENT_REFUND_FAILED`, 409 otherwise). Refund works for applied, unattached,
+delivered-Final-Payment, Awaiting-Acceptance Deposit, and Withdrawn-Revision-Fee Payments alike.
+
+**Reason:** the spec makes refund a fact about one Payment and explicitly separates money movement
+from Order and Revision lifecycle: cancellation does not refund and refunding does not cancel or
+advance anything. Having the route call Payments directly keeps the operation available in any
+lifecycle state, including a Withdrawn Revision Request, and avoids inventing an Order transition
+or Operations coordination that would have to suppress lifecycle side effects. Payments remains the
+owner of refund rules while Manager Console only supplies session, CSRF, rendering, and redirect
+behavior.
+
+**Rejected alternative:** add an `Operations.refundPayment` transition delivered through a
+UnitOfWork alongside accept and cancel. Rejected because there is no Order or Revision state change
+to coordinate, a transaction around an irreversible external Telegram call would not undo it, and
+an Operations-level guard could accidentally restrict refunds by Order state contrary to the
+lifecycle-separation stories.
+
+## Concurrent refund attempts are guarded by a per-Payment in-memory lock
+
+**Id:** 553ec678-7382-400f-a6e0-67842f4bbd4e
+**Type:** decision
+**Status:** active
+**Evidence:** inferred
+**Source:** dev/specs/spec-06.md user stories 14 and 22 and Implementation Decisions ("Refund operation"); dev/tickets/spec-06/ticket-02.md; `src/modules/payments/index.ts` (`createPayments` `refundLocks`, `refundPayment`); `tests/tdd/spec-06-ticket-02-harness.ts` (`refundGate`), `tests/tdd/spec-06-ticket-02-test-02.ts`, `tests/tdd/spec-06-ticket-02-test-03.ts`; commit 485f331
+**Revisit when:** the app runs as more than one process or Payments gains a repository-level conditional refund update
+
+`createPayments` keeps a `Set<string>` of Payment ids whose refund is in flight. A second
+concurrent or double-clicked call for the same id throws
+`PaymentRefundError("PAYMENT_REFUND_IN_PROGRESS")` before reading the row or calling Telegram; the
+lock is released in `finally`. Once the first call succeeds, later calls see `refundedAt` set and
+are rejected as `PAYMENT_ALREADY_REFUNDED`. The Telegram call completes before
+`repository.updatePayment` writes `refundedAt`, and that update is not conditional on the stored
+row still having `refundedAt: null`.
+
+**Reason:** the refund operation must serialize around an external call whose success determines
+whether local state is written. The in-memory per-id lock gives at-most-one Telegram call and one
+timestamp for direct Payments callers and the HTTP route without holding a broad transaction open
+across the Telegram request or adding a new repository method, and it lets refunds for different
+Payments proceed independently. The trade-off is that the guard is process-local: two app instances
+or a direct repository `updatePayment` could race past it because the repository write is
+unconditional; the current single-process setup relies on the Payments lock as the serialization
+seam.
+
+**Rejected alternative:** serialize every refund through the UnitOfWork/global queue, or rely on a
+repository conditional update such as `updateIfUnrefunded`. Rejected because the queue would block
+unrelated work while awaiting Telegram and would not protect direct Payments callers, and a
+conditional update only guards the write after Telegram has already been called, so two racing
+callers could still trigger two irreversible refunds before one write lost.
