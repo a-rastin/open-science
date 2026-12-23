@@ -154,3 +154,33 @@ On an applied Revision Fee, `handleSuccessfulPayment` stores the Persian confirm
 **Reason:** the Customer should be told the fee is recorded only after the Payment and applied marker are committed, and this ticket specifies a reply to the successful payment rather than a durable confirmation job like the Deposit path. Sending after commit avoids a message job row for a single confirmation and makes a rolled-back settlement silent. The trade-off is accepted: no reply retry if Telegram fails after commit.
 
 **Rejected alternative:** enqueue a durable `telegram.send_message` job inside the settlement transaction, as Deposit settlement does. Rejected because the specification calls for a reply to the observed payment and no follow-up scheduled action, so a message job would add scheduler state for a single confirmation; the reply is instead coupled to the committed transaction, accepting that delivery is not retried after a post-commit send failure.
+
+## Failed fee-path confirmation commits fee setup before reporting REVISION_FEE_UNPAID
+
+**Id:** 730cbb97-78d8-4e90-b11c-8fd7dacac74c
+**Type:** decision
+**Status:** active
+**Evidence:** inferred
+**Source:** dev/specs/spec-05.md user stories 24, 26, and 38 and Implementation Decisions ("Confirmation"); dev/tickets/spec-05/ticket-05.md; `src/app/operations/index.ts` (`confirmRevision`); `src/modules/revisions/index.ts` (`markFeeRequired`); tests/tdd/spec-05-ticket-05-test-04.ts; commits cf20127 and dc113a0
+**Revisit when:** confirmation stops needing an invoice or payment message at reveal time, or fee setup moves to a separately retried job
+
+When `Operations.confirmRevision` takes the fee path and `payments.findApplied` finds no applied unrefunded Revision Fee Payment for the request, it still calls `markFeeRequired`, ensures the Revision Fee invoice, and schedules the payment message, then records an `unpaid` flag and returns `null` from the `uow.run` callback. Only after the transaction commits does it throw `DomainError("REVISION_FEE_UNPAID", ...)`. The request stays Submitted, the Order stays Delivered, no entitlement is spent, and no `revision.deadline_due` job is scheduled, but `fee_required: true`, the invoice, and its payment job persist.
+
+**Reason:** a free-eligible request can reach confirmation after the 30-day Revision Window closed or after another confirmation spent the entitlement, and its stored `fee_required` is still false with no invoice. Throwing inside the transaction would roll back the fee-required flip, invoice, and payment message, leaving a request that can neither be paid by the Customer nor confirmed by a retry; committing this setup while still refusing confirmation keeps the unpaid gate side-effect-free for the Revision and Order lifecycle while letting the Manager retry after payment. The throw is deferred past `uow.run` because the transaction wrapper rolls back on error.
+
+**Rejected alternative:** throw `REVISION_FEE_UNPAID` directly inside the transaction. Rejected because rollback would erase the fee-required state and payment artifacts the Customer needs to pay for a request that became fee-required only at confirmation. Deferring invoice and payment-message creation to a separate job after rollback was also rejected because a failed enqueue would leave a fee-required request with no payable invoice or message.
+
+## Confirmation re-checks free eligibility in-transaction and falls through to the fee path
+
+**Id:** 98231c94-f98e-40d9-9a91-f0a9867a86a1
+**Type:** decision
+**Status:** active
+**Evidence:** inferred
+**Source:** dev/specs/spec-05.md user stories 24 and 36 and Implementation Decisions ("Revision Window and entitlement", "Confirmation"); dev/tickets/spec-05/ticket-05.md; `src/app/operations/index.ts` (`confirmRevision`); `src/modules/revisions/index.ts` (`confirmFree`, `markFeeRequired`, `confirmFee`); tests/tdd/spec-05-ticket-05-test-02.ts, tests/tdd/spec-05-ticket-05-test-04.ts; commits cf20127 and dc113a0
+**Revisit when:** confirmation splits free eligibility into a pre-transaction check, or a failed free attempt rejects instead of falling through to the fee path
+
+`Operations.confirmRevision` first calls `Revisions.confirmFree` inside its UnitOfWork transaction. `confirmFree` re-reads the request and returns `null` rather than throwing when `fee_required` is already true, when `feeRequiredAt` re-evaluates true (past the inclusive window end, missing first delivered anchor, or entitlement already spent), or when the conditional `spendEntitlement` loses a race. On `null`, the same transaction immediately marks the request fee-required, ensures the invoice, and takes the paid or unpaid fee path; only the confirming path updates the request, calls `orders.enterRevision` for the guarded Delivered → In Revision transition, and schedules `revision.deadline_due`.
+
+**Reason:** eligibility computed at submission is only a prediction: the window can close, another request can consume the single entitlement, or concurrent confirmations can pass an eligibility read before either spends. Re-evaluating inside the confirmation transaction and treating a failed free claim as "not free" makes the exact boundary and conditional entitlement spend govern the write, so only one confirmation can claim the entitlement and a late free-eligible request still gets the payable fee path instead of an error requiring resubmission.
+
+**Rejected alternative:** trust the stored `fee_required` from submission, or pre-check eligibility with a read before opening the confirmation transaction and reject mismatches. Rejected because window end and entitlement can change between the read and the writes, and two concurrent confirmations could both observe an unspent entitlement. Rejecting a free candidate that loses the spend race with a stale error was also rejected because the specification requires it to switch to the fee path at confirmation.
