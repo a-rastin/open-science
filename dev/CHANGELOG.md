@@ -8,6 +8,19 @@ name: CHANGELOG.md
 
 ### Added
 
+- Login link verification at `GET /manager/login/verify?token=...` that atomically consumes an
+  unexpired unused challenge, rejects unknown, expired, or replayed tokens with a Persian
+  `AUTH_INVALID` error and no cookie or session, and on success creates a session storing only the
+  SHA-256 hash of a random 32-byte base64url token with a random CSRF token and a seven-day expiry
+  from `SESSION_TTL_SECONDS` (default 604800), sets `os_manager_session` with `HttpOnly`,
+  `Secure`, `SameSite=Lax`, `Path=/`, and `Max-Age`, and redirects to `/manager/orders`.
+- Session-gated `/manager` dashboard routes that hash the cookie token, redirect missing, unknown,
+  or expired sessions to the login page without exposing data, serve a protected Persian RTL
+  `سفارش‌ها` placeholder with escaped HTML, and send no-referrer, nosniff, frame-denial, and
+  restrictive CSP headers.
+- Constant-time CSRF validation of `csrf_token` on dashboard POSTs and `POST /manager/logout` that
+  deletes only the presented session, clears the cookie, and redirects to the login page with a
+  short-lived Persian flash cookie.
 - Manager login page at `GET /manager/login` with a Persian RTL `ارسال لینک ورود` form posting
   to `POST /manager/login/request`, reachable without a Manager session. Each request creates a
   single-use login challenge storing only the SHA-256 hash of a random 32-byte base64url token with
