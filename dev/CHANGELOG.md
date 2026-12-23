@@ -8,6 +8,9 @@ name: CHANGELOG.md
 
 ### Added
 
+- `order.deadline_due` scheduling with `maxAttempts: 5` and `backoffMs: 60_000` carried on the job alongside the `order:<orderId>:deadline` dedupe key and `{ orderId }` payload, so repeated acceptance cannot create duplicate Deadline jobs and failed runs retry with one-minute backoff up to five attempts.
+- Idempotent `Operations.handleDeadlineDue` and `Orders.markDeadlineMissed` recording `deadlineMissedAt` at the observed Clock time only when the Order is In Progress or Awaiting Final Payment, a Deadline exists, and now is at or after it; future, Delivered, In Revision, Cancelled, and already-marked Orders are no-ops, no state, Payment, refund, job, or Customer notification changes, and concurrent transitions are rejected through `updateIfState`.
+- Manager Orders list and detail overdue visibility through `isOrderOverdue`, showing `مهلت گذشته` just after the Deadline for In Progress and Awaiting Final Payment Orders but not just before or exactly at it, while a persisted missed-Deadline marker stays visible after later lifecycle changes.
 - Manager Order cancellation at `POST /manager/orders/:orderId/cancel` from the detail page's
   `لغو سفارش` action, offered only in Manager-cancellable states, requiring the Manager session
   and CSRF token, returning a 303 redirect with a Persian flash message on success,
