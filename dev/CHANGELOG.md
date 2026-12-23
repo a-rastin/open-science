@@ -8,6 +8,21 @@ name: CHANGELOG.md
 
 ### Added
 
+- Revision Fee invoice ensured in the submission transaction for fee-required Submitted Revision
+  Requests with 100 Stars, `XTR`, request/Order linkage, a unique `os:invoice:<invoiceId>`
+  payload, one `createInvoiceLink` call when missing, reuse of an existing request invoice, and
+  rollback of the Submitted request and jobs when link creation fails; free-eligible submissions
+  get no invoice or pay action.
+- Durable Revision Fee payment message job scheduled on submission with dedupe key
+  `invoice:<invoiceId>:send` carrying the stored invoice link and Persian copy, attempted
+  immediately after commit with failed delivery left as a retryable job.
+- My Orders and bot-reply `پرداخت هزینه بازنگری` action for fee-required Submitted Revision
+  Requests that reuses or ensures the invoice and resends the stored payment message through the
+  deduped job without duplicating invoices, across repeated actions and edits while preserving
+  request, invoice, payload, link, and payment linkage.
+- Stale `revision:pay` actions on non-Submitted requests, requests no longer requiring a fee, or
+  requests with an applied unrefunded Revision Fee Payment reply with Persian explanations and no
+  state, invoice, or job changes.
 - Revisions module Submitted Revision Request lifecycle: intake accepts free text up to 4096
   characters, one non-empty `.docx`, or both; rejects empty content and over-limit text with
   Persian copy suggesting `.docx` and invalid documents with `DOCX_INVALID`; stores Telegram
