@@ -124,6 +124,8 @@ const UNIVERSITY_PROMPT = "نام دانشگاه محل تحصیل خود را �
 const DEGREE_PROMPT = "لطفا مقطع تحصیلی خود را انتخاب کنید.";
 const MAJOR_PROMPT = "رشتهٔ تحصیلی خود را انتخاب کنید.";
 const TITLE_PROMPT = "عنوان پروپوزال خود را بنویسید.";
+const EDIT_TITLE_PROMPT = "عنوان جدید پروپوزال خود را بنویسید.";
+const TITLE_UPDATED_MESSAGE = "عنوان سفارش شما به‌روزرسانی شد.";
 const RUSH_PROMPT = "زمان تحویل سفارش را انتخاب کنید.";
 
 const INVALID_INPUT_MESSAGE = "مقدار واردشده معتبر نیست. لطفاً دوباره تلاش کنید.";
@@ -221,13 +223,18 @@ function orderDetailText(order: Order): string {
 }
 
 function orderActionsKeyboard(order: Order): ReplyMarkup | undefined {
-  if (order.state !== "draft") return undefined;
-  return {
-    inline_keyboard: [
-      [{ text: "ادامهٔ سفارش", callback_data: `order:resume:${order.id}` }],
-      [{ text: "لغو پیش‌نویس", callback_data: `order:cancel:${order.id}` }],
-    ],
-  };
+  const rows: TelegramButton[][] = [];
+  if (order.state === "draft") {
+    rows.push([{ text: "ادامهٔ سفارش", callback_data: `order:resume:${order.id}` }]);
+    rows.push([{ text: "لغو پیش‌نویس", callback_data: `order:cancel:${order.id}` }]);
+  }
+  if (order.state === "draft" || order.state === "awaiting_acceptance") {
+    rows.push([{ text: "ویرایش عنوان", callback_data: `order:edit:${order.id}` }]);
+  }
+  if (order.state === "draft") {
+    rows.push([{ text: "پرداخت پیش‌پرداخت", callback_data: `order:deposit:${order.id}` }]);
+  }
+  return rows.length > 0 ? { inline_keyboard: rows } : undefined;
 }
 
 function isCompleteDraft(
@@ -501,6 +508,59 @@ export function createOperations({ uow, gateway, clock, idSource, logger }: Oper
     await send(chatId, DRAFT_CANCELLED_MESSAGE);
   }
 
+  async function editTitle(chatId: string, orderId: string) {
+    const owned = await loadOwnedOrder(chatId, orderId);
+    if (!owned) return;
+    if (
+      owned.order.state !== "draft" &&
+      owned.order.state !== "awaiting_acceptance"
+    ) {
+      await send(chatId, STALE_CALLBACK_MESSAGE);
+      return;
+    }
+    await uow.run((scope) =>
+      scope.conversations.save({ chatId, step: "edit_title", draftOrderId: orderId }),
+    );
+    await send(chatId, EDIT_TITLE_PROMPT);
+  }
+
+  async function submitEditedTitle(chatId: string, orderId: string, title: string) {
+    try {
+      await uow.run((scope) => scope.orders.updateTitle(orderId, title));
+    } catch (error) {
+      if (isDomainError(error, "INVALID_INPUT")) {
+        await send(chatId, INVALID_INPUT_MESSAGE);
+        return;
+      }
+      if (isDomainError(error, "TITLE_LOCKED")) {
+        await send(chatId, STALE_CALLBACK_MESSAGE);
+        return;
+      }
+      throw error;
+    }
+    await uow.run((scope) =>
+      scope.conversations.save({ chatId, step: null, draftOrderId: orderId }),
+    );
+    await send(chatId, TITLE_UPDATED_MESSAGE);
+  }
+
+  async function resendDepositPayment(chatId: string, orderId: string) {
+    const owned = await loadOwnedOrder(chatId, orderId);
+    if (!owned) return;
+    if (owned.order.state !== "draft") {
+      await send(chatId, STALE_CALLBACK_MESSAGE);
+      return;
+    }
+    if (!isCompleteDraft(owned.order)) {
+      await send(chatId, ORDER_INCOMPLETE_MESSAGE);
+      return;
+    }
+    const invoice = await ensureDepositInvoice(owned.order);
+    await send(chatId, "پیش‌پرداخت سفارش شما آمادهٔ پرداخت است.", {
+      inline_keyboard: [[{ text: "پرداخت پیش‌پرداخت", url: invoice.telegramInvoiceLink }]],
+    });
+  }
+
   async function handleMessage(update: TelegramUpdate) {
     const chatId = update.chatId;
     const text = (update.text ?? "").trim();
@@ -531,6 +591,11 @@ export function createOperations({ uow, gateway, clock, idSource, logger }: Oper
 
     if (conversation.step === "title") {
       await submitTitle(chatId, draftOrderId, text);
+      return;
+    }
+
+    if (conversation.step === "edit_title") {
+      await submitEditedTitle(chatId, draftOrderId, text);
     }
   }
 
@@ -565,6 +630,10 @@ export function createOperations({ uow, gateway, clock, idSource, logger }: Oper
         await resumeOrder(chatId, orderId);
       } else if (action === "cancel") {
         await cancelOrder(chatId, orderId);
+      } else if (action === "edit") {
+        await editTitle(chatId, orderId);
+      } else if (action === "deposit") {
+        await resendDepositPayment(chatId, orderId);
       }
       return;
     }

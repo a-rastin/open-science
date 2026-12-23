@@ -96,6 +96,7 @@ export interface DraftPatch {
 export interface Orders {
   createDraft(customerPhone: string): Promise<Order>;
   updateDraft(orderId: string, patch: DraftPatch): Promise<Order>;
+  updateTitle(orderId: string, title: string): Promise<Order>;
   recordDepositSettled(orderId: string): Promise<Order>;
   cancel(orderId: string, actor: "customer"): Promise<Order>;
   get(orderId: string): Promise<Order | null>;
@@ -194,6 +195,25 @@ export function createOrders({ repository, pricing, clock, idSource }: OrdersDep
         next.finalPaymentStars = quote.finalPaymentStars;
       }
 
+      await repository.update(next);
+      return next;
+    },
+
+    async updateTitle(orderId, title) {
+      const existing = await repository.getById(orderId);
+      if (!existing) {
+        throw new DomainError("ORDER_NOT_FOUND", "سفارش یافت نشد.");
+      }
+      if (existing.state !== "draft" && existing.state !== "awaiting_acceptance") {
+        throw new DomainError(
+          "TITLE_LOCKED",
+          "عنوان سفارش پس از پذیرش مدیر قابل ویرایش نیست.",
+        );
+      }
+      if (typeof title !== "string" || title.trim() === "" || title.length > 500) {
+        throw invalid("عنوان پروپوزال");
+      }
+      const next: Order = { ...existing, title, updatedAt: clock.now() };
       await repository.update(next);
       return next;
     },
