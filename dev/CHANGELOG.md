@@ -8,6 +8,20 @@ name: CHANGELOG.md
 
 ### Added
 
+- Replacement upload while Awaiting Final Payment through `Operations.uploadDeliverable`, which
+  rejects missing Orders with `ORDER_NOT_FOUND` and stale states outside In Progress and Awaiting
+  Final Payment with `INVALID_STATE_TRANSITION` before registering anything, and appends only the
+  next unreleased Deliverable version (max + 1, `deliveredAt: null`) for Awaiting Final Payment
+  Orders while preserving older versions and leaving Order state, Deadline, Final Payment invoice,
+  and ready notices unchanged, with failed, oversized, and Telegram-failed replacements inserting
+  no version and cleaning temporary bytes.
+- Manager Order detail multipart `package` upload form and upload route available for both In
+  Progress and Awaiting Final Payment Orders, expanding the wrong-state Persian copy to cover both
+  allowed states, rejecting stale HTTP uploads with `INVALID_STATE_TRANSITION` before temporary
+  writes and again inside the upload lock, and keeping unique Order/version and Revision Request
+  constraints, sequential concurrent replacement numbering, latest-replacement release and stored
+  reference delivery, maximum-version current selection, and earliest-delivered-timestamp anchor
+  verified.
 - `telegram.send_document` delivery job that resolves the stored Deliverable version metadata
   from its payload, sends the package through the Telegram Gateway `sendDocument` file-reference
   variant to the Customer chat without reading or storing package bytes on the VPS, uses dedupe key
