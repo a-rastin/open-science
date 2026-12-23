@@ -82,6 +82,8 @@ const PACKAGE_TOO_LARGE_MESSAGE =
   "حجم بستهٔ تحویل بیش از حد مجاز است. حداکثر حجم مجاز ۵۰ مگابایت است.";
 const UPLOAD_SUCCESS_FLASH =
   "بستهٔ تحویل با موفقیت بارگذاری شد و سفارش در انتظار تسویهٔ نهایی است.";
+const REVISION_UPLOAD_SUCCESS_FLASH =
+  "بستهٔ تحویل بازنگری با موفقیت بارگذاری شد و سفارش به وضعیت تحویل‌شده بازگشت.";
 const UPLOAD_WRONG_STATE_MESSAGE =
   "بارگذاری بستهٔ تحویل فقط برای سفارش در حال نگارش یا در انتظار تسویه مجاز است.";
 const UPLOAD_RELAY_FAILED_MESSAGE =
@@ -543,7 +545,9 @@ ${listMarkup}`,
 `
       : "";
     const uploadAction =
-      order.state === "in_progress" || order.state === "awaiting_final_payment"
+      order.state === "in_progress" ||
+      order.state === "awaiting_final_payment" ||
+      (order.state === "in_revision" && Boolean(revisions))
         ? `<form method="post" action="/manager/orders/${encodeURIComponent(order.id)}/deliverable" enctype="multipart/form-data">
 <input type="hidden" name="csrf_token" value="${escapeHtml(session.csrfToken)}">
 <input type="file" name="package" accept=".zip,application/zip" required>
@@ -739,7 +743,8 @@ ${listMarkup}`,
     }
     if (
       initialOrder.state !== "in_progress" &&
-      initialOrder.state !== "awaiting_final_payment"
+      initialOrder.state !== "awaiting_final_payment" &&
+      !(initialOrder.state === "in_revision" && revisions)
     ) {
       return orderDetailPage(session, initialOrder, {
         errorCode: "INVALID_STATE_TRANSITION",
@@ -759,12 +764,27 @@ ${listMarkup}`,
       }
       if (
         order.state !== "in_progress" &&
-        order.state !== "awaiting_final_payment"
+        order.state !== "awaiting_final_payment" &&
+        !(order.state === "in_revision" && revisions)
       ) {
         return orderDetailPage(session, order, {
           errorCode: "INVALID_STATE_TRANSITION",
           error: UPLOAD_WRONG_STATE_MESSAGE,
         });
+      }
+      const successFlash =
+        order.state === "in_revision"
+          ? REVISION_UPLOAD_SUCCESS_FLASH
+          : UPLOAD_SUCCESS_FLASH;
+      if (order.state === "in_revision" && revisions) {
+        const request = await revisions.findActiveForOrder(order.id);
+        if (!request || request.status !== "confirmed") {
+          return orderDetailPage(session, order, {
+            errorCode: "REVISION_NOT_EDITABLE",
+            error:
+              "برای بارگذاری بستهٔ تحویل بازنگری، درخواست بازنگری تأییدشده لازم است.",
+          });
+        }
       }
       mkdirSync(config.tempDir, { recursive: true });
       const uploadPath = join(config.tempDir, `${randomUUID()}.upload`);
@@ -775,7 +795,7 @@ ${listMarkup}`,
         const ref = await delivery.preparePackage(uploadPath);
         const { order: updated } = await upload(orderId, ref);
         return redirect(`/manager/orders/${encodeURIComponent(updated.id)}`, {
-          "set-cookie": `${FLASH_COOKIE}=${encodeURIComponent(UPLOAD_SUCCESS_FLASH)}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=60`,
+          "set-cookie": `${FLASH_COOKIE}=${encodeURIComponent(successFlash)}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=60`,
         });
       } catch (error) {
         const code = (error as { code?: string })?.code;
@@ -803,6 +823,15 @@ ${listMarkup}`,
           return orderDetailPage(session, currentOrder, {
             errorCode: code,
             error: UPLOAD_WRONG_STATE_MESSAGE,
+          });
+        }
+        if (code === "REVISION_NOT_EDITABLE") {
+          return orderDetailPage(session, currentOrder, {
+            errorCode: code,
+            error:
+              error instanceof Error
+                ? error.message
+                : "درخواست بازنگری تأییدشده‌ای برای این سفارش وجود ندارد.",
           });
         }
         if (code === "ORDER_NOT_FOUND") {

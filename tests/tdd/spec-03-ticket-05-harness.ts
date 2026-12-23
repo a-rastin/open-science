@@ -244,6 +244,13 @@ export class FakeCustomers {
     const phone = this.byUser.get(telegramUserId);
     return phone ? { phone } : null;
   }
+
+  async findChatByPhone(phone: string) {
+    for (const [chatId, boundPhone] of this.byChat.entries()) {
+      if (boundPhone === phone) return chatId;
+    }
+    return null;
+  }
 }
 
 export class FakeGateway {

@@ -190,6 +190,8 @@ const REVISION_NOT_CONFIRMABLE_MESSAGE =
   "این درخواست بازنگری در وضعیت فعلی قابل تأیید نیست.";
 const REVISION_FEE_UNPAID_MESSAGE =
   "هزینهٔ بازنگری این درخواست پرداخت نشده است؛ لطفاً پس از پرداخت مشتری دوباره تلاش کنید.";
+const REVISION_FULFIL_NOT_EDITABLE_MESSAGE =
+  "برای بارگذاری بستهٔ تحویل بازنگری، درخواست بازنگری تأییدشده لازم است.";
 const REVISION_EDIT_LABEL = "ویرایش درخواست بازنگری";
 const REVISION_WITHDRAW_LABEL = "پس گرفتن درخواست";
 const REVISION_REQUEST_LABEL = "درخواست بازنگری";
@@ -1051,6 +1053,43 @@ export function createOperations({
       const existing = await scope.orders.get(orderId);
       if (!existing) {
         throw new DomainError("ORDER_NOT_FOUND", "سفارش یافت نشد.");
+      }
+      const revisions =
+        existing.state === "in_revision" ? availableRevisions(scope) : null;
+      if (existing.state === "in_revision" && revisions) {
+        const request = await revisions.findActiveForOrder(orderId);
+        if (!request || request.status !== "confirmed") {
+          throw new DomainError(
+            "REVISION_NOT_EDITABLE",
+            REVISION_FULFIL_NOT_EDITABLE_MESSAGE,
+          );
+        }
+        const version = await scope.deliverables.registerVersion({
+          orderId,
+          ref,
+          revisionRequestId: request.id,
+        });
+        const delivered = await scope.deliverables.markDelivered(version.id);
+        await revisions.fulfil(request.id);
+        const order = await scope.orders.completeRevision(orderId);
+        const chatId = scope.customers.findChatByPhone
+          ? await scope.customers.findChatByPhone(order.customerPhone)
+          : null;
+        if (chatId !== null) {
+          await scope.scheduler.schedule({
+            kind: "telegram.send_document",
+            dedupeKey: `deliver:${orderId}:${delivered.version}`,
+            runAt: clock.now(),
+            payload: {
+              orderId,
+              versionId: delivered.id,
+              version: delivered.version,
+              chatId,
+            },
+            ...TELEGRAM_MESSAGE_JOB,
+          });
+        }
+        return { version: delivered, order, message: null };
       }
       if (
         existing.state !== "in_progress" &&

@@ -79,6 +79,7 @@ export interface Revisions {
   markFeeRequired(id: string): Promise<RevisionRequest>;
   confirmFree(id: string): Promise<RevisionRequest | null>;
   confirmFee(id: string): Promise<RevisionRequest>;
+  fulfil(id: string): Promise<RevisionRequest>;
   get(id: string): Promise<RevisionRequest | null>;
   findActiveForOrder(orderId: string): Promise<RevisionRequest | null>;
   listByOrder(orderId: string): Promise<RevisionRequest[]>;
@@ -385,6 +386,28 @@ export function createRevisions({
         throw new DomainError("REVISION_NOT_EDITABLE", REVISION_NOT_CONFIRMABLE_MESSAGE);
       }
       return confirmed;
+    },
+
+    async fulfil(id) {
+      const existing = await repository.getById(id);
+      if (!existing) {
+        throw new DomainError("REVISION_NOT_FOUND", REVISION_NOT_FOUND_MESSAGE);
+      }
+      if (existing.status !== "confirmed") {
+        throw new DomainError("REVISION_NOT_EDITABLE", REVISION_NOT_EDITABLE_MESSAGE);
+      }
+      const now = clock.now();
+      const fulfilled: RevisionRequest = {
+        ...existing,
+        status: "fulfilled",
+        fulfilledAt: now,
+        updatedAt: now,
+      };
+      const saved = await repository.updateIfStatus(fulfilled, "confirmed");
+      if (!saved) {
+        throw new DomainError("REVISION_NOT_EDITABLE", REVISION_NOT_EDITABLE_MESSAGE);
+      }
+      return fulfilled;
     },
 
     get(id) {
