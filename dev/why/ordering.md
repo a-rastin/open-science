@@ -207,28 +207,31 @@ repository. Rejected because that edits earlier tickets' tests for a later ticke
 trade-off is that a repository omitting the method falls back to a plain update, so the
 concurrency guard depends on the repository supplying it.
 
-## Deadline retry policy travels on the scheduled job, not as a scheduler default by kind
+## Retry policy travels on the scheduled job, not as a scheduler default by kind
 
 **Id:** 41c5530f-de5e-44ca-86c2-7396ca43dfdd
 **Type:** decision
 **Status:** active
 **Evidence:** inferred
-**Source:** dev/specs/spec-03.md user story 34 and Implementation Decisions ("Deadline job and overdue visibility"); dev/system-design.md §8.1 ("Job kinds"); `src/app/operations/index.ts` (`OperationsScope.scheduler.schedule`, `acceptOrder`, `handleDeadlineDue`); tests/tdd/spec-03-ticket-06-harness.ts; tests/tdd/spec-03-ticket-06-test-03.ts
+**Source:** dev/specs/spec-03.md user story 34 and Implementation Decisions ("Deadline job and overdue visibility"); dev/specs/spec-04.md Implementation Decisions ("Final Payment invoice and pre-checkout", "Delivery and resend"); dev/system-design.md §8.1 ("Job kinds"); `src/app/operations/index.ts` (`OperationsScope.scheduler.schedule`, `acceptOrder`, `uploadDeliverable`, `resendFinalPayment`, `handleDeadlineDue`, `TELEGRAM_MESSAGE_JOB`); tests/tdd/spec-03-ticket-06-harness.ts; tests/tdd/spec-03-ticket-06-test-03.ts; tests/tdd/spec-04-ticket-02-harness.ts
 **Revisit when:** the scheduler adapter owns retry defaults per job kind, or another job kind needs a different backoff field
 
 `Operations.acceptOrder` passes `maxAttempts: 5` and `backoffMs: 60_000` on the
-`order.deadline_due` job in addition to its dedupe key and payload. Both retry fields are
-optional on `OperationsScope.scheduler.schedule`. When `Operations.handleDeadlineDue` throws,
-the scheduler leaves the job pending at `runAt = now + backoffMs` until `maxAttempts` is
-reached, then marks it failed; a successful or no-op run marks it done. The dedupe key keeps a
-repeated schedule from creating another job, and the scheduler applies the retry settings stored
-on the job rather than a handler or a kind switch choosing them.
+`order.deadline_due` job in addition to its dedupe key and payload. `uploadDeliverable` and
+`resendFinalPayment` pass `maxAttempts: 8` and `backoffMs: 5_000` on their
+`telegram.send_message` jobs through `TELEGRAM_MESSAGE_JOB`. Both retry fields are optional on
+`OperationsScope.scheduler.schedule`. When a job handler throws, the scheduler leaves the job
+pending at `runAt = now + backoffMs` until `maxAttempts` is reached, then marks it failed; a
+successful or no-op run marks it done. The dedupe key keeps a repeated schedule from creating
+another job, and the scheduler applies the retry settings stored on the job rather than a handler
+or a kind switch choosing them.
 
 **Reason:** the scheduler is a generic durable seam shared by message and Deadline jobs with
 different retry policies, so the policy belongs to the job the operation schedules rather than
 to the handler or to a kind-conditional switch inside a scheduler. Carrying the fields on each
-job also lets the Deadline job state the spec's five-attempt, one-minute policy at its call
-site while earlier message jobs leave them unset for the adapter's defaults.
+job lets the Deadline and message call sites state their spec policies (five attempts and one
+minute for Deadline; eight attempts and five seconds for message jobs, capped per the design)
+while earlier callers that do not own a retry policy leave them unset for the adapter's defaults.
 
 **Rejected alternative:** have the scheduler choose retry policy by `kind` (for example
 `order.deadline_due` implies five attempts and one minute), or require both fields on every

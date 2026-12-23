@@ -4,18 +4,20 @@ name: payments.md
 
 # Payments
 
-## A Deposit invoice is linked with Telegram before it is recorded
+## An invoice is linked with Telegram before it is recorded
 
 **Id:** ef3e545c-cf52-4d64-b55e-7f3e9bd33b3e
 **Type:** decision
 **Status:** active
 **Evidence:** inferred
-**Source:** dev/specs/spec-02.md Implementation Decisions ("Invoices"); dev/system-design.md §4.3; `src/app/operations/index.ts` (`ensureDepositInvoice`); tests/tdd/spec-02-ticket-02-test-01.ts
+**Source:** dev/specs/spec-02.md Implementation Decisions ("Invoices"); dev/specs/spec-04.md Implementation Decisions ("Final Payment invoice and pre-checkout"); dev/system-design.md §4.3; `src/modules/payments/index.ts` (`ensureInvoice`, `invoicePayload`, `INVOICE_CURRENCY`); `src/app/operations/index.ts` (`ensureDepositInvoice`, `ensureFinalPaymentInvoice`); tests/tdd/spec-02-ticket-02-test-01.ts, tests/tdd/spec-04-ticket-02-test-01.ts
 **Revisit when:** the Telegram Gateway can create an invoice without a link, or invoices are reconciled from Telegram
 
-A Deposit invoice is created with a generated id and payload `os:invoice:<invoiceId>`, then
-`createInvoiceLink` is called for the Order's frozen Deposit amount in `XTR`. Only after Telegram
-returns a link is the invoice inserted in Payments; if the gateway call fails, no invoice exists.
+A Deposit or Final Payment invoice is created with a generated id and payload
+`os:invoice:<invoiceId>`, then `createInvoiceLink` is called for the Order's frozen Deposit or
+Final Payment amount in `XTR`. Only after Telegram returns a link is the invoice inserted in
+Payments; if the gateway call fails, no invoice exists. The shared `ensureInvoice` helper in
+Payments owns this lookup, link, and insert sequence for both purposes.
 
 **Reason:** the Telegram link is obtained from an external service that can fail. Recording first
 would leave an invoice row with a missing or placeholder link and require a recovery state or
@@ -26,18 +28,21 @@ and update the row. Rejected because a gateway failure would leave an unusable p
 requiring every reuse path to detect an unlinked row and finish or replace it before the Customer
 could pay.
 
-## One Deposit invoice is reused per Order and purpose
+## One invoice is reused per Order and purpose
 
 **Id:** aec87ced-8d03-4850-ba23-06bc0024eb26
 **Type:** decision
 **Status:** active
 **Evidence:** inferred
-**Source:** dev/specs/spec-02.md user story 20 and Implementation Decisions ("Invoices"); dev/system-design.md §4.3; `src/app/operations/index.ts` (`ensureDepositInvoice`); `src/modules/payments/index.ts`
+**Source:** dev/specs/spec-02.md user story 20 and Implementation Decisions ("Invoices"); dev/specs/spec-04.md user stories 14–16 and Implementation Decisions ("First readiness", "Final Payment invoice and pre-checkout"); dev/system-design.md §4.3; `src/modules/payments/index.ts` (`ensureInvoice`); `src/app/operations/index.ts` (`ensureDepositInvoice`, `ensureFinalPaymentInvoice`, `uploadDeliverable`, `resendFinalPayment`); tests/tdd/spec-02-ticket-02-test-01.ts, tests/tdd/spec-04-ticket-02-test-01.ts, tests/tdd/spec-04-ticket-02-test-04.ts
 **Revisit when:** invoices can be reissued or invalidated, or multiple invoice purposes per Order are added
 
-A Deposit request first looks up the existing invoice for `{ orderId, purpose: "deposit" }` and
-resends its link; `createInvoiceLink` is called only when none exists. The invoice payload is
-unique, so a duplicate cannot create a second payable link for the same Deposit.
+A Deposit or Final Payment request first looks up the existing invoice for
+`{ orderId, purpose }` and reuses its link; `createInvoiceLink` is called only when none exists.
+The Final Payment ensure runs inside the upload transaction and also on the `پرداخت تسویه`
+action, so repeated requests and repeated ready triggers share one invoice for
+`{ orderId, purpose: "final_payment" }`. The invoice payload is unique, so a duplicate cannot
+create a second payable link for the same purpose.
 
 **Reason:** repeated requests — such as resending the payment message from `سفارش‌های من` — must
 point at the same invoice. Creating a fresh link each time would give the Customer multiple live

@@ -59,6 +59,8 @@ name: index
 
 ## N
 
+- [notifications.md](notifications.md) — immediate attempt plus durable message job, optional phone-to-chat lookup for ready notices, and the open question of a pending job after immediate success
+
 ## O
 
 - [ordering.md](ordering.md) — frozen quotes, the even-total halves rule, Title-lock enforcement on save, actor-state cancellation matrix, stored acceptance Deadlines, atomic Deadline job scheduling with job-carried retry policy, missed-marker side-effect boundary, optional conditional repository updates, and overdue marker precedence
