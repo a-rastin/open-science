@@ -8,6 +8,23 @@ name: CHANGELOG.md
 
 ### Added
 
+- Final Payment invoice creation on first upload through a shared Payments `ensureInvoice`
+  helper with unique per-Order/purpose storage, frozen Final Payment half in whole Stars,
+  `XTR` currency, unique `os:invoice:<invoiceId>` payload, one `createInvoiceLink` call when
+  missing, and reuse of the existing invoice on repeats.
+- Atomic first-upload transaction registering the Deliverable version, moving the Order to
+  Awaiting Final Payment, ensuring the Final Payment invoice, and enqueuing the ready notice
+  job with dedupe key `order:<orderId>:ready` at the current time, rolling back all changes on
+  failure.
+- Notifications module owning Persian ready-notice wording `پروپوزال شما آماده است!`, the
+  `پرداخت تسویه` URL action pointing at the stored Final Payment invoice link, the Final
+  Payment payment message, and Persian digit rendering.
+- Immediate post-commit ready-notice attempt with failures logged and swallowed so the durable
+  retryable job remains, deduplicated on repeated triggers, plus `handleJob` dispatch for due
+  `telegram.send_message` jobs.
+- My Orders `پرداخت تسویه` action offered only for Awaiting Final Payment Orders that reuses or
+  creates the Final Payment invoice and resends the payment message as a durable job, while
+  stale actions receive a Persian explanation with no state change.
 - Manager package upload at `POST /manager/orders/:orderId/deliverable` from the In Progress Order
   detail page's multipart `package` form, requiring the Manager session and CSRF token,
   streaming to a unique random file under `TEMP_DIR` with a 50 MB cap, serializing one upload
