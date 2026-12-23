@@ -982,6 +982,7 @@ export function createOperations({
 
   async function confirmRevision(revisionId: string) {
     let unpaid = false;
+    let resendMessage: OutgoingMessage | null = null;
     const confirmed = await uow.run(async (scope) => {
       const revisions = availableRevisions(scope);
       if (!revisions) {
@@ -1022,7 +1023,11 @@ export function createOperations({
           order && scope.customers.findChatByPhone
             ? await scope.customers.findChatByPhone(order.customerPhone)
             : null;
-        await scheduleRevisionFeePayment(scope, chatId ?? "", invoice);
+        resendMessage = await scheduleRevisionFeePayment(
+          scope,
+          chatId ?? "",
+          invoice,
+        );
         unpaid = true;
         return null;
       }
@@ -1040,6 +1045,7 @@ export function createOperations({
       return paid;
     });
     if (unpaid) {
+      if (resendMessage) await attemptMessage(resendMessage);
       throw new DomainError("REVISION_FEE_UNPAID", REVISION_FEE_UNPAID_MESSAGE);
     }
     return confirmed!;
