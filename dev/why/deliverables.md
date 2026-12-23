@@ -117,3 +117,96 @@ repository returns rows.
 recomputed number inside `registerVersion`. Rejected because a stored counter duplicates
 information already in the version list, and an internal retry would hide a concurrent
 collision and complicate the transaction boundary rather than rolling back cleanly.
+
+## Delivery sends the stored file reference and re-checks release when the job runs
+
+**Id:** 076bfa60-da56-4a23-a067-66d18b8b88f5
+**Type:** decision
+**Status:** active
+**Evidence:** inferred
+**Source:** dev/tickets/spec-04/ticket-05.md; dev/specs/spec-04.md user stories 27–31 and 34 and Implementation Decisions ("Deliverable versions", "Delivery and resend", "Telegram Gateway extension"); dev/system-design.md §8.1 and §8.3; `src/app/operations/index.ts` (`OperationsGateway.sendDocument`, `handleSuccessfulPayment`, `resendDeliverableFiles`, `handleSendDocumentJob`); `src/modules/deliverables/index.ts` (`DeliverablesGateway.sendDocument`); tests/tdd/spec-04-ticket-05-test-01.ts, tests/tdd/spec-04-ticket-05-test-02.ts; commits 1e9ddf4 and a7a62c5
+**Revisit when:** Telegram removes file-id sends, or storage moves away from Telegram file references
+
+`telegram.send_document` jobs carry `orderId`, `versionId`, `version`, and `chatId` in
+their payload — not the Telegram file id or an upload path. `handleSendDocumentJob` reloads the
+Order's versions, finds the version by `versionId`, throws `DELIVERABLE_NOT_FOUND` when the
+version is missing or `deliveredAt` is null, and otherwise calls the Gateway's file-reference
+`sendDocument` with `version.telegramFileId` and `version.fileName` to the payload chat.
+`OperationsGateway` exposes only the `fileId` variant, while `DeliverablesGateway.sendDocument`
+accepts either `uploadPath` for the upload relay or `fileId` for delivery. Package bytes are
+never read or written during delivery.
+
+**Reason:** package bytes live only in Telegram, and the Deliverable version owns their reference,
+so the job carries an identifier for that metadata instead of copying the file id into the queue.
+Reloading at execution time lets the handler confirm the version still exists and has been
+released before exposing it to the Customer; an unreleased version is never sent even from a stale
+or malformed payload. Throwing on a missing or unreleased target lets the scheduler retry and then
+leave a visible failed job with `last_error`, whereas silently returning would mark delivery done
+without sending anything.
+
+**Rejected alternative:** embed `telegramFileId` in the scheduled payload or read
+`proposal.zip` from a temporary or VPS path at delivery time. Rejected because durable bytes are
+not stored on the VPS and the file reference belongs to Deliverables; returning without error for a
+missing or unreleased version was rejected because it would disguise a paid delivery failure as
+success.
+
+## File retrieval targets the highest released version and re-validates the callback
+
+**Id:** f624d102-a729-420c-904a-36aea8843c49
+**Type:** decision
+**Status:** active
+**Evidence:** inferred
+**Source:** dev/tickets/spec-04/ticket-05.md; dev/specs/spec-04.md user stories 33–34 and 41 and Implementation Decisions ("Delivery and resend"); dev/system-design.md §8.1; `src/app/operations/index.ts` (`FILE_RETRIEVAL_LABEL`, `PAYMENT_REQUIRED_MESSAGE`, `NO_RELEASED_DELIVERABLE_MESSAGE`, `orderActionsKeyboard`, `showOrderDetail`, `resendDeliverableFiles`); tests/tdd/spec-04-ticket-05-test-03.ts, tests/tdd/spec-04-ticket-05-test-04.ts; commit a7a62c5
+**Revisit when:** a released version can be withdrawn or re-released, or resends should target a version other than the latest released one
+
+Order detail renders `دریافت فایل‌ها` (`order:files:<orderId>`) only when the Order is Delivered
+and at least one version has `deliveredAt !== null`. The callback loads the owned Order and
+answers `PAYMENT_REQUIRED_MESSAGE` while Awaiting Final Payment, `STALE_CALLBACK_MESSAGE` for
+every other non-Delivered state, and `NO_RELEASED_DELIVERABLE_MESSAGE` when filtering versions
+to `deliveredAt !== null` yields none. Otherwise it chooses the highest-version released entry
+(the last element after the ascending `listVersions` sort), schedules
+`telegram.send_document` with dedupe key `deliver:<orderId>:<version>` at the current time, and
+changes no Order, Payment, Deliverable, conversation, or Gateway state before the job runs;
+repeated taps are absorbed by job dedupe.
+
+**Reason:** filtering to released versions before choosing the latest prevents an unreleased
+upload or replacement version from being sent while still resending the newest released package
+when older versions were also released. Sharing the settlement delivery dedupe key makes an
+automatic post-settlement delivery and a manual resend converge on one job per Order and version
+instead of piling up jobs. Showing the button only when a release exists keeps the UI truthful,
+but rendered buttons are snapshots, so the callback repeats ownership, state, and release checks
+and refuses stale actions without side effects; Awaiting Final Payment gets the payment-specific
+explanation before the generic stale-copy branch.
+
+**Rejected alternative:** reuse `deliverables.currentVersion(orderId)` or the latest version
+number regardless of `deliveredAt`. Rejected because once a newer replacement or revision version
+exists unreleased, that would select an unpaid package or fail to resend an older released one.
+Offering the action on every Delivered Order and relying on the callback to refuse was rejected
+because the action is specified only for a Delivered Order with a released Deliverable.
+
+## Order detail tolerates earlier Deliverables scopes without `listVersions`
+
+**Id:** ecdf8d54-b294-49e8-9004-4c67797ce0b4
+**Type:** workaround
+**Status:** active
+**Evidence:** inferred
+**Source:** `src/app/operations/index.ts` (`orderVersions`, `showOrderDetail`); spec-02 scopes with `deliverables: {}` in tests/tdd/spec-02-ticket-01-test-03.ts, tests/tdd/spec-02-ticket-02-test-02.ts, tests/tdd/spec-02-ticket-03-test-03.ts, tests/tdd/spec-02-ticket-04-harness.ts; spec-03 harness scopes without `deliverables` in tests/tdd/spec-03-ticket-04-harness.ts, tests/tdd/spec-03-ticket-05-harness.ts, tests/tdd/spec-03-ticket-06-harness.ts; tests/tdd/spec-04-ticket-05-test-03.ts; commit a7a62c5
+**Revisit when:** earlier OperationsScope harnesses supply `listVersions`, or the scope type stops accepting partial Deliverables
+
+`showOrderDetail` looks up versions through `orderVersions(scope, orderId)`, which checks
+`!scope.deliverables || typeof scope.deliverables.listVersions !== "function"` and returns
+`[]` instead of calling it. Earlier spec-02 test scopes stub `deliverables: {}` and spec-03
+harness scopes omit `deliverables` because those tickets had no Deliverable behavior; those tests
+still open Order detail through the bot, so the guard keeps them passing unchanged. Production
+`createDeliverables` always supplies `listVersions`.
+
+**Reason:** the file-retrieval action needs released-version lookup in `showOrderDetail`, but
+editing every earlier ticket's fake scope for a later ticket's dependency would churn earlier
+tests, matching the optional-method compatibility pattern used for `findChatByPhone` and
+`updateIfState`. The trade-off is that a scope with an incomplete Deliverables object silently
+reports no versions, hiding `دریافت فایل‌ها` and making resend reply that no released version
+exists rather than surfacing the wiring bug.
+
+**Rejected alternative:** require `listVersions` everywhere and update every earlier harness to
+supply a Deliverable stub. Rejected because it changes earlier tickets' tests for a later
+ticket's need.

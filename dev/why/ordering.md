@@ -217,18 +217,22 @@ concurrency guard depends on the repository supplying it.
 **Type:** decision
 **Status:** active
 **Evidence:** inferred
-**Source:** dev/specs/spec-03.md user story 34 and Implementation Decisions ("Deadline job and overdue visibility"); dev/specs/spec-04.md Implementation Decisions ("Final Payment invoice and pre-checkout", "Final Payment settlement and release", "Delivery and resend"); dev/system-design.md §8.1 ("Job kinds"); `src/app/operations/index.ts` (`OperationsScope.scheduler.schedule`, `acceptOrder`, `uploadDeliverable`, `resendFinalPayment`, `handleSuccessfulPayment`, `handleDeadlineDue`, `TELEGRAM_MESSAGE_JOB`); tests/tdd/spec-03-ticket-06-harness.ts; tests/tdd/spec-03-ticket-06-test-03.ts; tests/tdd/spec-04-ticket-02-harness.ts
-**Revisit when:** the scheduler adapter owns retry defaults per job kind, or another job kind needs a different backoff field
+**Source:** dev/specs/spec-03.md user story 34 and Implementation Decisions ("Deadline job and overdue visibility"); dev/specs/spec-04.md Implementation Decisions ("Final Payment invoice and pre-checkout", "Final Payment settlement and release", "Delivery and resend"); dev/tickets/spec-04/ticket-05.md; dev/system-design.md §8.1 ("Job kinds") and §8.3; `src/app/operations/index.ts` (`OperationsScope.scheduler.schedule`, `acceptOrder`, `uploadDeliverable`, `resendFinalPayment`, `handleSuccessfulPayment`, `resendDeliverableFiles`, `handleDeadlineDue`, `TELEGRAM_MESSAGE_JOB`); tests/tdd/spec-03-ticket-06-harness.ts; tests/tdd/spec-03-ticket-06-test-03.ts; tests/tdd/spec-04-ticket-02-harness.ts; tests/tdd/spec-04-ticket-05-harness.ts; tests/tdd/spec-04-ticket-05-test-02.ts
+**Revisit when:** a production scheduler adapter replaces the test fakes, the scheduler owns retry defaults per job kind, or another job kind needs a different backoff field
 
 `Operations.acceptOrder` passes `maxAttempts: 5` and `backoffMs: 60_000` on the
-`order.deadline_due` job in addition to its dedupe key and payload. `uploadDeliverable` and
-`resendFinalPayment` pass `maxAttempts: 8` and `backoffMs: 5_000` on their
-`telegram.send_message` jobs through `TELEGRAM_MESSAGE_JOB`, and `handleSuccessfulPayment` passes
-those same fields on the Final Payment `telegram.send_document` delivery job through the same
-constant. Both retry fields are optional on
-`OperationsScope.scheduler.schedule`. When a job handler throws, the scheduler leaves the job
-pending at `runAt = now + backoffMs` until `maxAttempts` is reached, then marks it failed; a
-successful or no-op run marks it done. The dedupe key keeps a repeated schedule from creating
+`order.deadline_due` job in addition to its dedupe key and payload. `uploadDeliverable`,
+`resendFinalPayment`, `handleSuccessfulPayment`, and `resendDeliverableFiles` pass
+`maxAttempts: 8` and `backoffMs: 5_000` on their message and `telegram.send_document` delivery
+jobs through `TELEGRAM_MESSAGE_JOB`. Both retry fields are optional on
+`OperationsScope.scheduler.schedule`. In the fakes, a handler success marks the job `done` and
+clears `lastError`, while a thrown error records `lastError` and either leaves the job pending
+or marks it `failed` once `attempts` reaches `maxAttempts` (8 for delivery/messages). The
+ticket-05 delivery scheduler fake spaces ordinary retries exponentially as
+`min(backoffMs × 2^(attempt − 1), 1 h)` — 5 s, 10 s, 20 s, … — and when a thrown error carries a
+finite non-negative `retryAfterSeconds`, schedules the next attempt at
+`now + retryAfterSeconds × 1000` instead (Telegram 429). Earlier spec-03 and ticket-02 harnesses
+keep the fixed `now + backoffMs` delay. The dedupe key keeps a repeated schedule from creating
 another job, and the scheduler applies the retry settings stored on the job rather than a handler
 or a kind switch choosing them.
 
@@ -236,15 +240,23 @@ or a kind switch choosing them.
 with different retry policies, so the policy belongs to the job the operation schedules rather than
 to the handler or to a kind-conditional switch inside a scheduler. Carrying the fields on each
 job lets the Deadline and message/document call sites state their spec policies (five attempts and
-one minute for Deadline; eight attempts and five seconds for message and delivery jobs, capped per
-the design) while earlier callers that do not own a retry policy leave them unset for the adapter's
-defaults.
+one minute for Deadline; eight attempts and five seconds for message and delivery jobs, growing
+exponentially and capped at one hour per the design) while earlier callers that do not own a retry
+policy leave them unset for the adapter's defaults. Exponential backoff avoids hammering Telegram
+during an outage while keeping retries frequent early on, and honoring Telegram's 429
+`retry_after` waits the interval Telegram explicitly requires instead of retrying early or
+over-waiting. Marking done only after success preserves at-least-once delivery: a lost Telegram
+response retries and may duplicate a document, which the spec accepts over losing a paid
+Deliverable. The retry loop currently exists only in the test scheduler fakes because the
+production adapter is not in `src/` yet.
 
 **Rejected alternative:** have the scheduler choose retry policy by `kind` (for example
 `order.deadline_due` implies five attempts and one minute), or require both fields on every
 `schedule` call. Rejected because the scheduler adapter would embed Ordering's policy, and
 requiring the fields would force unrelated message-job producers to choose retry settings they
-do not own.
+do not own. Keeping the earlier fixed `now + backoffMs` delay for delivery, or ignoring Telegram
+429 `retry_after`, was rejected because the design requires exponential capped backoff and
+honoring the rate-limit retry time.
 
 ## A missed Deadline is one Clock-stamped marker with no automatic lifecycle side effects
 

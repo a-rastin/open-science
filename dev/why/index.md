@@ -34,7 +34,7 @@ name: index
 
 ## D
 
-- [deliverables.md](deliverables.md) — central-directory zip validation, process-wide upload serialization, relay-before-transaction ordering, and computed append-only version numbering
+- [deliverables.md](deliverables.md) — central-directory zip validation, process-wide upload serialization, relay-before-transaction ordering, computed append-only version numbering, stored-reference delivery with release re-check, highest-released file resend, and optional `listVersions` scope compatibility
 
 ## E
 
@@ -63,7 +63,7 @@ name: index
 
 ## O
 
-- [ordering.md](ordering.md) — frozen quotes, the even-total halves rule, Title-lock enforcement on save, actor-state cancellation matrix, stored acceptance Deadlines, atomic Deadline job scheduling with job-carried retry policy, missed-marker side-effect boundary, optional conditional repository updates, and overdue marker precedence
+- [ordering.md](ordering.md) — frozen quotes, the even-total halves rule, Title-lock enforcement on save, actor-state cancellation matrix, stored acceptance Deadlines, atomic Deadline job scheduling with job-carried retry policy, exponential backoff with Telegram 429 override, missed-marker side-effect boundary, optional conditional repository updates, and overdue marker precedence
 
 ## P
 
