@@ -194,7 +194,53 @@ export class FakePaymentsRepository {
     return null;
   }
 
+  validatePayment(payment: any, ignoreId?: string) {
+    const observedZeroRevisionFee =
+      payment.purpose === "revision_fee" &&
+      payment.amountStars === 0 &&
+      payment.appliedAt === null &&
+      payment.refundedAt === null;
+    if (
+      typeof payment.amountStars !== "number" ||
+      !Number.isInteger(payment.amountStars) ||
+      (payment.amountStars <= 0 && !observedZeroRevisionFee)
+    ) {
+      throw new Error("payment amountStars must be a positive integer");
+    }
+    const isFee = payment.purpose === "revision_fee";
+    const hasRevision =
+      typeof payment.revisionRequestId === "string" &&
+      payment.revisionRequestId.length > 0;
+    if (isFee !== hasRevision) {
+      throw new Error(
+        "revisionRequestId must be set iff payment purpose is revision_fee",
+      );
+    }
+    for (const existing of this.payments.values()) {
+      if (existing.id === payment.id || existing.id === ignoreId) continue;
+      if (existing.telegramPaymentChargeId === payment.telegramPaymentChargeId) {
+        throw new Error("telegramPaymentChargeId must be unique");
+      }
+    }
+    if (ignoreId === undefined) return;
+    if (payment.appliedAt === null || payment.refundedAt !== null) return;
+    for (const existing of this.payments.values()) {
+      if (existing.id === payment.id || existing.id === ignoreId) continue;
+      if (existing.appliedAt === null || existing.refundedAt !== null) continue;
+      const conflict =
+        payment.purpose === "revision_fee"
+          ? existing.purpose === "revision_fee" &&
+            existing.revisionRequestId === payment.revisionRequestId
+          : existing.purpose === payment.purpose &&
+            existing.orderId === payment.orderId;
+      if (conflict) {
+        throw new Error("only one applied unrefunded payment per target and purpose");
+      }
+    }
+  }
+
   async insertPayment(payment: any) {
+    this.validatePayment(payment);
     for (const existing of this.payments.values()) {
       if (existing.telegramPaymentChargeId === payment.telegramPaymentChargeId) {
         throw new Error("telegramPaymentChargeId must be unique");
@@ -205,6 +251,7 @@ export class FakePaymentsRepository {
 
   async updatePayment(payment: any) {
     if (!this.payments.has(payment.id)) throw new Error("Payment not found");
+    this.validatePayment(payment, payment.id);
     this.payments.set(payment.id, structuredClone(payment));
   }
 

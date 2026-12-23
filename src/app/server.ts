@@ -23,7 +23,13 @@ import {
   type OrderListFilter,
   type Orders,
 } from "../modules/ordering/index";
-import type { Payment, Payments } from "../modules/payments/index";
+import {
+  PAYMENT_PURPOSE_LABELS,
+  paymentReadModel,
+  type Payment,
+  type PaymentStatus,
+  type Payments,
+} from "../modules/payments/index";
 import type { RevisionRequest, Revisions } from "../modules/revisions/index";
 import {
   MAX_PACKAGE_BYTES,
@@ -132,10 +138,10 @@ const JALALI_DATE = new Intl.DateTimeFormat("fa-IR-u-ca-persian", {
   day: "2-digit",
 });
 
-const PAYMENT_PURPOSE_LABELS: Record<Payment["purpose"], string> = {
-  deposit: "پیش‌پرداخت",
-  final_payment: "تسویه نهایی",
-  revision_fee: "هزینهٔ بازنگری",
+const PAYMENT_STATUS_LABELS: Record<PaymentStatus, string> = {
+  applied: "اعمال‌شده",
+  unattached: "اعمال‌نشده",
+  refunded: "بازپرداخت‌شده",
 };
 
 const REVISION_STATUS_LABELS: Record<RevisionRequest["status"], string> = {
@@ -156,6 +162,27 @@ function toPersianDigits(value: number): string {
 
 function formatJalali(date: Date | null | undefined): string {
   return date ? JALALI_DATE.format(date) : "—";
+}
+
+function revisionFeePaymentStateLabel(
+  request: RevisionRequest,
+  orderPayments: Payment[],
+): string {
+  if (!request.feeRequired) return "بدون نیاز به پرداخت";
+  const feePayments = orderPayments
+    .filter(
+      (payment) =>
+        payment.purpose === "revision_fee" &&
+        payment.revisionRequestId === request.id,
+    )
+    .map(paymentReadModel);
+  if (feePayments.some((payment) => payment.status === "applied")) {
+    return "پرداخت‌شده";
+  }
+  if (feePayments.some((payment) => payment.status === "refunded")) {
+    return "بازپرداخت‌شده";
+  }
+  return "پرداخت‌نشده";
 }
 
 function isRevisionOverdue(request: RevisionRequest, now: Date): boolean {
@@ -579,13 +606,21 @@ ${listMarkup}`,
     const paymentMarkup =
       orderPayments.length > 0
         ? `<ul>${orderPayments
-            .map(
-              (payment) => `<li>
-<span>پرداخت ${PAYMENT_PURPOSE_LABELS[payment.purpose]}: ${toPersianDigits(payment.amountStars)} ستاره</span>
-<span>تاریخ پرداخت: ${formatJalali(payment.paidAt)}</span>
-<span>تاریخ اعمال: ${formatJalali(payment.appliedAt)}</span>
-</li>`,
-            )
+            .map((payment) => {
+              const read = paymentReadModel(payment);
+              const attention = read.needsAttention
+                ? '<span class="payment-attention">نیازمند بررسی</span>'
+                : "";
+              return `<li>
+<span>پرداخت ${escapeHtml(read.purposeLabel)}: ${toPersianDigits(read.amountStars)} ستاره</span>
+<span>شناسه کاربر تلگرام: ${escapeHtml(read.telegramUserId)}</span>
+<span>شناسه پرداخت تلگرام: ${escapeHtml(read.telegramPaymentChargeId)}</span>
+<span>تاریخ پرداخت: ${formatJalali(read.paidAt)}</span>
+<span>تاریخ اعمال: ${formatJalali(read.appliedAt)}</span>
+<span>تاریخ بازپرداخت: ${formatJalali(read.refundedAt)}</span>
+<span>وضعیت پرداخت: ${PAYMENT_STATUS_LABELS[read.status]}</span>${attention ? `\n${attention}` : ""}
+</li>`;
+            })
             .join("\n")}</ul>`
         : "<p>پرداختی ثبت نشده است.</p>";
     const revisionMarkup =
@@ -606,6 +641,10 @@ ${listMarkup}`,
               const chargeLabel = request.chargeKind
                 ? REVISION_CHARGE_LABELS[request.chargeKind]
                 : "—";
+              const feePaymentState = revisionFeePaymentStateLabel(
+                request,
+                orderPayments,
+              );
               const confirmForm =
                 request.status === "submitted"
                   ? `<form method="post" action="/manager/revisions/${encodeURIComponent(request.id)}/confirm">
@@ -619,6 +658,7 @@ ${listMarkup}`,
               return `<li>
 <span>وضعیت بازنگری: ${REVISION_STATUS_LABELS[request.status]}</span>
 <span>نوع هزینه: ${chargeLabel}</span>
+<span>وضعیت پرداخت هزینهٔ بازنگری: ${feePaymentState}</span>
 <span>زمان ثبت: ${formatJalali(request.createdAt)}</span>
 <span>زمان تأیید: ${formatJalali(request.confirmedAt)}</span>
 <span>مهلت بازنگری: ${formatJalali(request.turnaroundDeadlineAt)}</span>${revisionOverdue}
@@ -682,6 +722,13 @@ ${revisionMarkup}
         const contentIndicator =
           indicators.length > 0 ? indicators.join("، ") : "—";
         const feeState = request.feeRequired ? "هزینه" : "رایگان";
+        const orderPayments = payments
+          ? await payments.listForOrder(request.orderId)
+          : [];
+        const feePaymentState = revisionFeePaymentStateLabel(
+          request,
+          orderPayments,
+        );
         const confirmForm =
           request.status === "submitted"
             ? `<form method="post" action="/manager/revisions/${encodeURIComponent(request.id)}/confirm">
@@ -697,6 +744,7 @@ ${revisionMarkup}
 <span>وضعیت: ${REVISION_STATUS_LABELS[request.status]}</span>
 <span>محتوا: ${contentIndicator}</span>
 <span>وضعیت هزینهٔ بازنگری: ${feeState}</span>
+<span>وضعیت پرداخت هزینهٔ بازنگری: ${feePaymentState}</span>
 <span>زمان ثبت: ${formatJalali(request.createdAt)}</span>
 <span>مهلت بازنگری: ${formatJalali(request.turnaroundDeadlineAt)}</span>${revisionOverdue}
 ${confirmForm}

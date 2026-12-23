@@ -88,6 +88,35 @@ export interface InvoiceLinkGateway {
   }): Promise<string>;
 }
 
+export type PaymentStatus = "applied" | "unattached" | "refunded";
+
+export const PAYMENT_PURPOSE_LABELS: Record<InvoicePurpose, string> = {
+  deposit: "پیش‌پرداخت",
+  final_payment: "تسویه",
+  revision_fee: "هزینهٔ بازنگری",
+};
+
+export interface PaymentReadModel extends Payment {
+  purposeLabel: string;
+  status: PaymentStatus;
+  needsAttention: boolean;
+}
+
+export function paymentReadModel(payment: Payment): PaymentReadModel {
+  const status: PaymentStatus =
+    payment.refundedAt !== null
+      ? "refunded"
+      : payment.appliedAt !== null
+        ? "applied"
+        : "unattached";
+  return {
+    ...payment,
+    purposeLabel: PAYMENT_PURPOSE_LABELS[payment.purpose],
+    status,
+    needsAttention: status === "unattached",
+  };
+}
+
 export const INVOICE_CURRENCY = "XTR";
 
 export function invoicePayload(invoiceId: string): string {
