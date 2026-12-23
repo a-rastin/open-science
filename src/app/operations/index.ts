@@ -48,6 +48,12 @@ export interface OperationsGateway {
     text: string;
     replyMarkup?: ReplyMarkup;
   }): Promise<{ messageId: number }>;
+  sendDocument(input: {
+    chatId: string;
+    fileId: string;
+    fileName?: string;
+    caption?: string;
+  }): Promise<unknown>;
   createInvoiceLink(input: {
     currency: string;
     prices: Array<{ label: string; amount: number }>;
@@ -150,6 +156,11 @@ const AMOUNT_MESSAGE = "مبلغ پرداخت با صورت‌حساب مطاب�
 const NOT_PAYABLE_MESSAGE = "این سفارش در وضعیت قابل پرداخت نیست.";
 const ALREADY_PAID_MESSAGE = "پیش‌پرداخت این سفارش قبلاً پرداخت شده است.";
 const FINAL_PAYMENT_ALREADY_PAID_MESSAGE = "تسویه این سفارش قبلاً پرداخت شده است.";
+const FILE_RETRIEVAL_LABEL = "دریافت فایل‌ها";
+const PAYMENT_REQUIRED_MESSAGE =
+  "برای دریافت فایل‌ها ابتدا مبلغ تسویه نهایی سفارش را پرداخت کنید.";
+const NO_RELEASED_DELIVERABLE_MESSAGE =
+  "هنوز نسخهٔ تحویل‌شده‌ای برای این سفارش وجود ندارد.";
 
 function isDomainError(error: unknown, code: string): boolean {
   return error instanceof Error && (error as { code?: string }).code === code;
@@ -228,7 +239,10 @@ function orderDetailText(order: Order): string {
   return lines.join("\n");
 }
 
-function orderActionsKeyboard(order: Order): ReplyMarkup | undefined {
+function orderActionsKeyboard(
+  order: Order,
+  hasReleasedDeliverable = false,
+): ReplyMarkup | undefined {
   const rows: TelegramButton[][] = [];
   if (order.state === "draft") {
     rows.push([{ text: "ادامهٔ سفارش", callback_data: `order:resume:${order.id}` }]);
@@ -245,6 +259,14 @@ function orderActionsKeyboard(order: Order): ReplyMarkup | undefined {
       {
         text: FINAL_PAYMENT_LABEL,
         callback_data: `order:final:${order.id}`,
+      },
+    ]);
+  }
+  if (order.state === "delivered" && hasReleasedDeliverable) {
+    rows.push([
+      {
+        text: FILE_RETRIEVAL_LABEL,
+        callback_data: `order:files:${order.id}`,
       },
     ]);
   }
@@ -476,6 +498,19 @@ export function createOperations({ uow, gateway, clock, idSource, logger }: Oper
     await send(chatId, lines.join("\n"), { inline_keyboard: buttons });
   }
 
+  async function orderVersions(
+    scope: OperationsScope,
+    orderId: string,
+  ): Promise<DeliverableVersion[]> {
+    if (
+      !scope.deliverables ||
+      typeof scope.deliverables.listVersions !== "function"
+    ) {
+      return [];
+    }
+    return scope.deliverables.listVersions(orderId);
+  }
+
   async function loadOwnedOrder(
     chatId: string,
     orderId: string,
@@ -492,7 +527,12 @@ export function createOperations({ uow, gateway, clock, idSource, logger }: Oper
   async function showOrderDetail(chatId: string, orderId: string) {
     const owned = await loadOwnedOrder(chatId, orderId);
     if (!owned) return;
-    const actions = orderActionsKeyboard(owned.order);
+    const hasReleasedDeliverable =
+      owned.order.state === "delivered" &&
+      (await uow.run((scope) => orderVersions(scope, orderId))).some(
+        (version) => version.deliveredAt !== null,
+      );
+    const actions = orderActionsKeyboard(owned.order, hasReleasedDeliverable);
     if (actions) {
       await send(chatId, orderDetailText(owned.order), actions);
     } else {
@@ -684,6 +724,42 @@ export function createOperations({ uow, gateway, clock, idSource, logger }: Oper
     await attemptMessage(message);
   }
 
+  async function resendDeliverableFiles(chatId: string, orderId: string) {
+    const owned = await loadOwnedOrder(chatId, orderId);
+    if (!owned) return;
+    if (owned.order.state === "awaiting_final_payment") {
+      await send(chatId, PAYMENT_REQUIRED_MESSAGE);
+      return;
+    }
+    if (owned.order.state !== "delivered") {
+      await send(chatId, STALE_CALLBACK_MESSAGE);
+      return;
+    }
+
+    const released = await uow.run(async (scope) => {
+      const versions = await orderVersions(scope, orderId);
+      const candidates = versions.filter((version) => version.deliveredAt !== null);
+      if (candidates.length === 0) return null;
+      const current = candidates[candidates.length - 1];
+      await scope.scheduler.schedule({
+        kind: "telegram.send_document",
+        dedupeKey: `deliver:${orderId}:${current.version}`,
+        runAt: clock.now(),
+        payload: {
+          orderId,
+          versionId: current.id,
+          version: current.version,
+          chatId,
+        },
+        ...TELEGRAM_MESSAGE_JOB,
+      });
+      return current;
+    });
+    if (!released) {
+      await send(chatId, NO_RELEASED_DELIVERABLE_MESSAGE);
+    }
+  }
+
   async function handleMessage(update: TelegramUpdate) {
     const chatId = update.chatId;
     const text = (update.text ?? "").trim();
@@ -759,6 +835,8 @@ export function createOperations({ uow, gateway, clock, idSource, logger }: Oper
         await resendDepositPayment(chatId, orderId);
       } else if (action === "final") {
         await resendFinalPayment(chatId, orderId);
+      } else if (action === "files") {
+        await resendDeliverableFiles(chatId, orderId);
       }
       return;
     }
@@ -967,11 +1045,37 @@ export function createOperations({ uow, gateway, clock, idSource, logger }: Oper
     });
   }
 
-  async function handleJob(job: { kind: string; payload: unknown }) {
-    if (job.kind !== "telegram.send_message") {
-      throw new Error(`Unsupported job kind: ${job.kind}`);
+  async function handleSendDocumentJob(payload: {
+    orderId: string;
+    versionId: string;
+    chatId: string;
+  }) {
+    const version = await uow.run(async (scope) => {
+      const versions = await orderVersions(scope, payload.orderId);
+      return versions.find((candidate) => candidate.id === payload.versionId) ?? null;
+    });
+    if (!version || version.deliveredAt === null) {
+      throw new DomainError("DELIVERABLE_NOT_FOUND", "بستهٔ تحویل یافت نشد.");
     }
-    await gateway.sendMessage(job.payload as OutgoingMessage);
+    await gateway.sendDocument({
+      chatId: payload.chatId,
+      fileId: version.telegramFileId,
+      fileName: version.fileName,
+    });
+  }
+
+  async function handleJob(job: { kind: string; payload: unknown }) {
+    if (job.kind === "telegram.send_message") {
+      await gateway.sendMessage(job.payload as OutgoingMessage);
+      return;
+    }
+    if (job.kind === "telegram.send_document") {
+      await handleSendDocumentJob(
+        job.payload as { orderId: string; versionId: string; chatId: string },
+      );
+      return;
+    }
+    throw new Error(`Unsupported job kind: ${job.kind}`);
   }
 
   return {

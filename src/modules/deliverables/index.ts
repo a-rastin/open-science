@@ -50,12 +50,19 @@ export interface DeliverablesRepository {
 }
 
 export interface DeliverablesGateway {
-  sendDocument(input: {
-    chatId: string;
-    uploadPath: string;
-    fileName?: string;
-    caption?: string;
-  }): Promise<TelegramFileRef>;
+  sendDocument(input:
+    | {
+        chatId: string;
+        uploadPath: string;
+        fileName?: string;
+        caption?: string;
+      }
+    | {
+        chatId: string;
+        fileId: string;
+        fileName?: string;
+        caption?: string;
+      }): Promise<TelegramFileRef>;
 }
 
 export interface DeliverablesDependencies {
