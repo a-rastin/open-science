@@ -8,6 +8,23 @@ name: CHANGELOG.md
 
 ### Added
 
+- Revision fulfilment multipart `package` upload on an In Revision Order through the existing
+  Manager Order detail form and `POST /manager/orders/:orderId/deliverable` route, reusing the
+  same validation, 50 MB limit, serialized temporary streaming, Telegram relay, cleanup, and
+  metadata rules as the first Deliverable with no durable raw package bytes on the VPS.
+- Single-transaction revision fulfilment requiring a Confirmed Revision Request: registers an
+  append-only Deliverable version numbered maximum + 1 linked to the request, marks it delivered,
+  fulfils the request with `fulfilledAt`, moves the Order In Revision → Delivered through guarded
+  `Orders.completeRevision`, and enqueues `telegram.send_document` with dedupe key
+  `deliver:<orderId>:<version>`, rolling back version, request, Order, and job together on any
+  failure.
+- Old Deliverable versions retained unchanged and the first released Deliverable time kept as the
+  earliest delivered timestamp so the Revision Window anchor never moves after revision
+  fulfilment, with a later request past the original window still requiring the fee.
+- Stale or illegal revision uploads rejected with `INVALID_STATE_TRANSITION` or
+  `REVISION_NOT_EDITABLE` and Persian copy, creating no version or job, validation and relay
+  failures re-rendered with Persian errors and no state change, and successful posts answered with
+  a 303 redirect and Persian flash.
 - Manager revisions queue at `GET /manager/revisions` listing Submitted and Confirmed Revision
   Requests with Order links, text and `.docx` content indicators, fee state, registration time,
   and Persian-digit turnaround information, plus Revision Request rows on Order detail with text,
