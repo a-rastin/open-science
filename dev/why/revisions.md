@@ -108,3 +108,49 @@ After the shared invoice, owner, currency, and amount checks, a `revision_fee` p
 **Reason:** the fee belongs to one Revision Request, and only the Submitted request still accepts payment. Editing preserves the request and its invoice, while confirmation, fulfilment, or withdrawal ends its payability even though the Order may still exist in another state; a later request on the same Order owns its own fee. Scoping the applied lookup by `revisionRequestId` prevents an earlier paid fee from blocking a new request, and `findApplied` ignoring refunded payments lets a refunded fee be paid again instead of locking the request out permanently.
 
 **Rejected alternative:** reuse the generic Order-state `payable` gate and Order-and-purpose applied lookup. Rejected because Order state does not distinguish which Revision Request the invoice pays for, so a stale invoice could be approved after its request left Submitted and a fee paid on an earlier request would wrongly block payment for a newer one.
+
+## Revision Fee settlement resolves the request before recording and scopes eligibility to it
+
+**Id:** 463c9f1c-2a35-4b70-b296-092df4b53f5f
+**Type:** decision
+**Status:** active
+**Evidence:** inferred
+**Source:** dev/specs/spec-05.md user stories 30–32 and Implementation Decisions ("Revision Fee pre-checkout and settlement"); dev/tickets/spec-05/ticket-04.md; `src/app/operations/index.ts` (`handleSuccessfulPayment`, `REVISION_FEE_RECORDED_MESSAGE`); `src/modules/payments/index.ts` (`recordSuccessfulPayment`, `findApplied`); tests/tdd/spec-05-ticket-04-test-01.ts, tests/tdd/spec-05-ticket-04-test-03.ts, tests/tdd/spec-05-ticket-04-test-04.ts; commits a5549b9 and 6261930
+**Revisit when:** a Revision Fee Payment can be recorded without an existing Revision Request, or request-scoped eligibility and fixed-fee checks move into Payments
+
+For a `revision_fee` invoice, `handleSuccessfulPayment` resolves the invoice's Revision Request before calling `recordSuccessfulPayment`. If Revisions support is absent, `invoice.revisionRequestId` is null, the request does not exist, or `revision.orderId` differs from the invoice's Order, it logs a `payment_anomaly` and returns without recording a Payment or replying. Once the request resolves, it records the Payment with observed amount and request reference, then requires currency `XTR`, observed amount equal to both the stored invoice amount and `REVISION_FEE_STARS`, request status `submitted` with `feeRequired` true, and no applied unrefunded `revision_fee` Payment for that `revisionRequestId`. Each failed check leaves the newly recorded Payment unattached, logs an anomaly, and changes no request, Order, or job state.
+
+**Reason:** the Revision Fee belongs to one Revision Request, so an invoice whose request cannot be resolved has no valid target and must be treated like an unknown payload rather than pointing a Payment at a missing or foreign request. Once a real request exists, a mismatched, late, or duplicate charge still means Stars moved and must remain recorded for refund, while the request-scoped applied lookup and fixed 100-Star check repeat the pre-checkout gate so a stale or corrupt invoice cannot attach a payment to work it does not cover.
+
+**Rejected alternative:** record an unattached Payment using the invoice's `revisionRequestId` even when the request is missing, or apply a request-resolved Payment without re-checking amount, fee state, and applied status. Rejected because the first creates an orphan Payment that cannot be tied to an Order's request and the second lets a mismatched or duplicate fee count toward confirmation. Ignoring every invalid Revision Fee observation was also rejected because it would erase the refund record for real Stars.
+
+## Withdrawal keeps a paid Revision Fee attached and unrefunded for a separate Manager refund
+
+**Id:** 9c2a4bbc-8af3-42e6-9549-211b17e00bb4
+**Type:** decision
+**Type:** constraint
+**Status:** active
+**Evidence:** inferred
+**Source:** dev/specs/spec-05.md user story 19 and Implementation Decisions ("Submission and fee invoice"); dev/tickets/spec-05/ticket-04.md; `src/modules/revisions/index.ts` (`withdraw`); `src/app/operations/index.ts` (`withdrawRevisionRequest`, `handleSuccessfulPayment`); tests/tdd/spec-05-ticket-04-test-05.ts; commits a5549b9 and 6261930
+**Revisit when:** Manager refunds gain an automatic path or withdrawal is allowed to release a paid fee
+
+Withdrawing a Submitted request changes only its status, withdrawal time, and the active-request slot; it does not touch Payments, clear `appliedAt`, or call a refund. A paid Revision Fee therefore remains recorded and applied but unrefunded, and replaying its charge is still a no-op by charge id. Independently, `findApplied` ignores refunded Payments, so after the Manager marks a fee refunded a new successful payment for the same Submitted fee-required request can be applied.
+
+**Reason:** a Customer may withdraw after paying, and the money must not vanish from the record; refund is an explicit Manager action separate from request withdrawal, matching the Order-cancellation rule. Leaving the Payment attached also preserves the audit trail and lets an already-recorded charge deduplicate, while refunded-fee exclusion prevents a refunded charge from permanently blocking a replacement payment.
+
+**Rejected alternative:** automatically refund or unattach the fee when a paid request is withdrawn. Rejected because it couples withdrawal to money movement and the refund gateway, can fail withdrawal on a gateway error, and would erase or silently reopen a paid fee outside the Manager's refund flow.
+
+## Revision Fee confirmation reply is sent after the settlement transaction commits
+
+**Id:** cfbb114a-3533-47f8-844c-9dbf7d2e8f27
+**Type:** decision
+**Status:** active
+**Evidence:** inferred
+**Source:** dev/specs/spec-05.md user story 31 and Implementation Decisions ("Revision Fee pre-checkout and settlement"); dev/tickets/spec-05/ticket-04.md; `src/app/operations/index.ts` (`handleSuccessfulPayment`, `REVISION_FEE_RECORDED_MESSAGE`); tests/tdd/spec-05-ticket-04-test-01.ts, tests/tdd/spec-05-ticket-04-test-02.ts, tests/tdd/spec-05-ticket-04-test-06.ts; commits a5549b9 and 6261930
+**Revisit when:** the confirmation reply must survive a Telegram send failure, or successful-payment reply delivery is unified with scheduled confirmation messages
+
+On an applied Revision Fee, `handleSuccessfulPayment` stores the Persian confirmation in a local `settledReply` while inside `uow.run`, lets the transaction commit the Payment and `appliedAt`, then calls `gateway.sendMessage` after the transaction. A failure while marking applied rolls back the Payment and returns no reply; the charge can settle on Telegram redelivery. The reply itself is not enqueued as a durable job, so a post-commit send failure is not retried because a redelivered charge is deduplicated before the reply is set again.
+
+**Reason:** the Customer should be told the fee is recorded only after the Payment and applied marker are committed, and this ticket specifies a reply to the successful payment rather than a durable confirmation job like the Deposit path. Sending after commit avoids a message job row for a single confirmation and makes a rolled-back settlement silent. The trade-off is accepted: no reply retry if Telegram fails after commit.
+
+**Rejected alternative:** enqueue a durable `telegram.send_message` job inside the settlement transaction, as Deposit settlement does. Rejected because the specification calls for a reply to the observed payment and no follow-up scheduled action, so a message job would add scheduler state for a single confirmation; the reply is instead coupled to the committed transaction, accepting that delivery is not retried after a post-commit send failure.
