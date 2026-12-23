@@ -96,3 +96,79 @@ a recorded marker shows overdue.
 from the Clock alone. Applying the state filter first would hide a recorded miss once the Order
 leaves those states, and Clock-only derivation would miss a recorded miss after delivery and mark
 finished Orders overdue later.
+
+## Acceptance fixes the Deadline from the Clock and stores it once
+
+**Id:** 95bb5ec4-e343-45a1-9826-309a8857714b
+**Type:** decision
+**Status:** active
+**Evidence:** inferred
+**Source:** dev/specs/spec-03.md user stories 22–25 and Implementation Decisions ("Acceptance"); dev/system-design.md §4.1 ("Deadline") and §7; `src/modules/ordering/index.ts` (`accept`); `src/app/operations/index.ts` (`acceptOrder`); tests/tdd/spec-03-ticket-04-test-01.ts
+**Revisit when:** a Manager can extend a Deadline, or acceptance can be re-run after the Clock changes
+
+`Orders.accept` reads `acceptedAt = clock.now()` and computes `deadlineAt` as
+`acceptedAt + (rush ? 3 : 7) × 24 × 60 × 60 × 1000` ms in the same guarded transition, writing
+both timestamps onto the Order. Nothing derives or overwrites `deadlineAt` later: a repeated or
+stale acceptance fails with `INVALID_STATE_TRANSITION`, and advancing the Clock leaves the stored
+Deadline unchanged.
+
+**Reason:** the Deadline is the date agreed when the Order is accepted, so it is fixed at that
+instant like the frozen quote. Recomputing it from `acceptedAt` at read time would let a later
+change to the Rush policy or day-count constants silently move deadlines for Orders already in
+progress; recomputing on a retry would let a second submission after the Clock advanced extend
+the Deadline.
+
+**Rejected alternative:** store only `acceptedAt` and derive `deadlineAt` from it with the
+current policy whenever overdue visibility, a job, or the dashboard needs it, or recompute on
+each acceptance call. Rejected because policy changes would retroactively re-date accepted Orders
+and repeated submissions would become a way to extend a Deadline without a Manager action.
+
+## Acceptance and its Deadline job commit in one transaction
+
+**Id:** 2439166a-aa8b-40b3-8713-a174cd3b6e9c
+**Type:** decision
+**Status:** active
+**Evidence:** inferred
+**Source:** dev/specs/spec-03.md user story 25 and Implementation Decisions ("Acceptance", "Orders list and detail"); dev/system-design.md §2.2 and §4.1; `src/app/operations/index.ts` (`acceptOrder`); tests/tdd/spec-03-ticket-04-test-02.ts
+**Revisit when:** the scheduler can reconcile accepted Orders missing a Deadline job, or acceptance no longer schedules work
+
+`Operations.acceptOrder` opens one UnitOfWork scope, calls `orders.accept`, and then schedules
+`order.deadline_due` at the stored `deadlineAt` with dedupe key `order:<orderId>:deadline` and
+payload `{ orderId }` before the scope returns. If scheduling fails, the scope rolls back the
+acceptance and Title lock too, leaving the Order in Awaiting Acceptance.
+
+**Reason:** the Deadline job is what records a missed Deadline after a restart. If the Order were
+accepted and committed without its job, nothing would later notice the miss because dashboard
+overdue derivation only reports lateness and does not persist the marker; the accepted Order
+would have no Deadline job and no discovery path in version 1. Scheduling the job with the same
+dedupe key as scheduler retries keeps one job per accepted Order.
+
+**Rejected alternative:** commit acceptance first and schedule the job in a separate scope
+afterwards, or rely on a later sweep to add missing jobs. Rejected because a scheduler failure
+would leave an accepted Order with an orphaned Deadline obligation and no repair path, whereas
+rolling back leaves the Order safely awaiting acceptance for a retry.
+
+## Guarded acceptance uses an optional conditional repository update
+
+**Id:** af9ef56b-a927-4b10-bf52-9c1ad9bdb4f5
+**Type:** workaround
+**Status:** active
+**Evidence:** inferred
+**Source:** dev/specs/spec-03.md Implementation Decisions ("State guards and persistence") and Testing Decisions; dev/system-design.md §2.2 and §5; commit 1034140; `src/modules/ordering/index.ts` (`OrdersRepository`, `accept`); tests/tdd/spec-03-ticket-04-harness.ts
+**Revisit when:** earlier fakes implement `updateIfState` or a production repository replaces the repository seam
+
+`OrdersRepository.updateIfState(order, expectedState): Promise<boolean>` is optional.
+`Orders.accept` uses it when present to write only while the stored Order is still
+`awaiting_acceptance`, and throws `INVALID_STATE_TRANSITION` when it returns false; when absent it
+falls back to an unconditional `repository.update(next)`.
+
+**Reason:** the guarded conditional update is what makes concurrent or repeated acceptance
+submissions leave one acceptance, one job, and unchanged timestamps. Earlier ticket fake
+repositories implement only `insert`, `update`, and reads, so making the method optional let
+acceptance be added without rewriting the spec-02 and spec-03 fakes; only the ticket-04 harness
+adds the conditional method that emulates `UPDATE ... WHERE state = ?`.
+
+**Rejected alternative:** make `updateIfState` required and add it to every existing fake
+repository. Rejected because that edits earlier tickets' tests for a later ticket's seam. The
+trade-off is that a repository omitting the method falls back to a plain update, so the
+concurrency guard depends on the repository supplying it.

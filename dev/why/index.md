@@ -53,13 +53,13 @@ name: index
 ## M
 
 - [manager-auth.md](manager-auth.md) — challenge persistence before link delivery, in-memory forwarded-IP rate limiting, logout flash cookie, and single-session logout
-- [manager-dashboard.md](manager-dashboard.md) — optional Orders and Payments server dependencies for earlier ticket harnesses
+- [manager-dashboard.md](manager-dashboard.md) — optional Orders, Payments, and Operations server dependencies for earlier ticket harnesses
 
 ## N
 
 ## O
 
-- [ordering.md](ordering.md) — frozen quotes, the even-total halves rule, Title-lock enforcement on save, and overdue marker precedence
+- [ordering.md](ordering.md) — frozen quotes, the even-total halves rule, Title-lock enforcement on save, stored acceptance Deadlines, atomic Deadline job scheduling, optional conditional repository updates, and overdue marker precedence
 
 ## P
 
