@@ -58,7 +58,7 @@ name: index
 
 ## P
 
-- [payments.md](payments.md) — link-before-record invoices, Deposit invoice reuse, and validation-only pre-checkout
+- [payments.md](payments.md) — link-before-record invoices, Deposit invoice reuse, validation-only pre-checkout, atomic idempotent settlement, and unattached anomalies
 
 ## Q
 
