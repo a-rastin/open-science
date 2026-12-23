@@ -148,25 +148,56 @@ afterwards, or rely on a later sweep to add missing jobs. Rejected because a sch
 would leave an accepted Order with an orphaned Deadline obligation and no repair path, whereas
 rolling back leaves the Order safely awaiting acceptance for a retry.
 
-## Guarded acceptance uses an optional conditional repository update
+## Cancellation eligibility is an actor-state matrix enforced in Orders
+
+**Id:** b77511bb-d0d2-4dff-8107-8b08fbfbeb45
+**Type:** decision
+**Status:** active
+**Evidence:** inferred
+**Source:** dev/specs/spec-03.md user stories 26–29 and Implementation Decisions ("Cancellation", "State guards and persistence"); dev/system-design.md §4.1; `src/modules/ordering/index.ts` (`MANAGER_CANCELLABLE_STATES`, `cancel`); `src/app/server.ts` (`orderDetailPage`, cancel POST route); tests/tdd/spec-03-ticket-05-test-01.ts, tests/tdd/spec-03-ticket-05-test-05.ts
+**Revisit when:** cancellation eligibility changes, another actor can cancel, or the dashboard renders actions from a different source
+
+`Orders.cancel(orderId, actor)` allows a Customer to cancel only a Draft and the Manager to
+cancel Draft, Awaiting Acceptance, In Progress, or Awaiting Final Payment Orders. Delivered,
+In Revision, and Cancelled Orders fail with `INVALID_STATE_TRANSITION` without a write. The
+dashboard shows `لغو سفارش` only when the Order state is in the exported
+`MANAGER_CANCELLABLE_STATES`, but its POST still calls `Operations.cancelOrder` and maps a
+guard failure back to the detail page with a Persian reason.
+
+**Reason:** a rendered form is a snapshot, so a stale tab or second submission can arrive after
+the Order changed state; only the domain guard can reject that transition. Keeping the actor
+matrix in Orders and exporting one list for the UI prevents the offered action and the write
+path from drifting apart. Delivered and In Revision Orders stay non-cancellable so completed or
+revising work moves through the revision flow instead of being erased, and Cancelled is already
+terminal.
+
+**Rejected alternative:** let the bot and dashboard check the state and call a cancellation
+method that assumes eligibility. Rejected because every caller would repeat the matrix and a
+stale form or callback could bypass the check before writing.
+
+## Guarded acceptance and cancellation use an optional conditional repository update
 
 **Id:** af9ef56b-a927-4b10-bf52-9c1ad9bdb4f5
 **Type:** workaround
 **Status:** active
 **Evidence:** inferred
-**Source:** dev/specs/spec-03.md Implementation Decisions ("State guards and persistence") and Testing Decisions; dev/system-design.md §2.2 and §5; commit 1034140; `src/modules/ordering/index.ts` (`OrdersRepository`, `accept`); tests/tdd/spec-03-ticket-04-harness.ts
+**Source:** dev/specs/spec-03.md Implementation Decisions ("State guards and persistence") and Testing Decisions; dev/system-design.md §2.2 and §5; commits 1034140, 3682187, and dec6aba; `src/modules/ordering/index.ts` (`OrdersRepository`, `accept`, `cancel`); tests/tdd/spec-03-ticket-04-harness.ts, tests/tdd/spec-03-ticket-05-test-01.ts
 **Revisit when:** earlier fakes implement `updateIfState` or a production repository replaces the repository seam
 
 `OrdersRepository.updateIfState(order, expectedState): Promise<boolean>` is optional.
 `Orders.accept` uses it when present to write only while the stored Order is still
-`awaiting_acceptance`, and throws `INVALID_STATE_TRANSITION` when it returns false; when absent it
-falls back to an unconditional `repository.update(next)`.
+`awaiting_acceptance`, and throws `INVALID_STATE_TRANSITION` when it returns false.
+`Orders.cancel` uses it similarly to write only while the stored Order is still the state it
+read, throwing `INVALID_STATE_TRANSITION` if the update loses a race. When absent both fall back
+to an unconditional `repository.update(next)`.
 
 **Reason:** the guarded conditional update is what makes concurrent or repeated acceptance
-submissions leave one acceptance, one job, and unchanged timestamps. Earlier ticket fake
-repositories implement only `insert`, `update`, and reads, so making the method optional let
-acceptance be added without rewriting the spec-02 and spec-03 fakes; only the ticket-04 harness
-adds the conditional method that emulates `UPDATE ... WHERE state = ?`.
+submissions leave one acceptance, one job, and unchanged timestamps, and concurrent or repeated
+cancellations leave one `cancelledAt` and one transition. Earlier ticket fake repositories
+implement only `insert`, `update`, and reads, so making the method optional let acceptance and
+cancellation be added without rewriting the spec-02 and spec-03 fakes; only the ticket-04 and
+ticket-05 harnesses add the conditional method that emulates
+`UPDATE ... WHERE state = ?`.
 
 **Rejected alternative:** make `updateIfState` required and add it to every existing fake
 repository. Rejected because that edits earlier tickets' tests for a later ticket's seam. The

@@ -30,7 +30,7 @@ name: index
 
 ## C
 
-- [conversation.md](conversation.md) — resume from Order fields, menu interception during intake, and atomic conversation clear on cancellation
+- [conversation.md](conversation.md) — resume from Order fields, menu interception during intake, atomic conversation clear on cancellation, and Manager Draft-reference lookup
 
 ## D
 
@@ -53,17 +53,17 @@ name: index
 ## M
 
 - [manager-auth.md](manager-auth.md) — challenge persistence before link delivery, in-memory forwarded-IP rate limiting, logout flash cookie, and single-session logout
-- [manager-dashboard.md](manager-dashboard.md) — optional Orders, Payments, and Operations server dependencies for earlier ticket harnesses
+- [manager-dashboard.md](manager-dashboard.md) — optional Orders, Payments, and Operations (accept and cancel) server dependencies for earlier ticket harnesses
 
 ## N
 
 ## O
 
-- [ordering.md](ordering.md) — frozen quotes, the even-total halves rule, Title-lock enforcement on save, stored acceptance Deadlines, atomic Deadline job scheduling, optional conditional repository updates, and overdue marker precedence
+- [ordering.md](ordering.md) — frozen quotes, the even-total halves rule, Title-lock enforcement on save, actor-state cancellation matrix, stored acceptance Deadlines, atomic Deadline job scheduling, optional conditional repository updates, and overdue marker precedence
 
 ## P
 
-- [payments.md](payments.md) — link-before-record invoices, Deposit invoice reuse, validation-only pre-checkout, atomic idempotent settlement, and unattached anomalies
+- [payments.md](payments.md) — link-before-record invoices, Deposit invoice reuse, purpose-aware validation-only pre-checkout, atomic idempotent settlement, unattached anomalies, and cancellation leaving Payments untouched
 
 ## Q
 

@@ -71,3 +71,33 @@ Conversation pointing at a cancelled Draft or lose the reference after a failed 
 **Rejected alternative:** clear the conversation before calling `Orders.cancel`, or clear it in
 a separate scope after a failed cancellation. Rejected because either path changes conversation
 state for a stale or unauthorized callback and breaks the no-side-effect contract.
+
+## Manager cancellation clears the Draft reference by Order lookup inside the transaction
+
+**Id:** b1faf3ec-3d83-4d5b-926b-0ba34dc36ca0
+**Type:** decision
+**Type:** workaround
+**Status:** active
+**Evidence:** inferred
+**Source:** dev/specs/spec-03.md Implementation Decisions ("Cancellation"); dev/system-design.md §5 and §7; `src/app/operations/index.ts` (`OperationsScope.conversations.clearByDraftOrderId`, `cancelOrder`); tests/tdd/spec-03-ticket-05-test-02.ts
+**Revisit when:** every conversation adapter implements a Draft-order lookup, or Manager cancellation is initiated from a Customer chat
+
+`Operations.cancelOrder(orderId)` opens one UnitOfWork, calls `scope.orders.cancel(orderId,
+"manager")`, and then calls `scope.conversations.clearByDraftOrderId(orderId)` when that method
+is present. It clears only conversations whose `draftOrderId` matches the Order, leaving other
+chats untouched; if the clear fails, the scope rolls back the Order cancellation too.
+`clearByDraftOrderId` is optional, so an adapter that omits it lets Manager cancellation commit
+without clearing any Draft reference.
+
+**Reason:** the Manager acts from the Order detail page and knows only the Order id, not the
+Customer chat holding the reference, so clearing must look up by Draft Order rather than by
+chat id. Doing it in the same transaction keeps a failed cleanup from detaching the Draft
+reference while the Order remains active, and keeps a failed cancellation from clearing a live
+Draft. The lookup method stays optional because earlier ticket conversation fakes implement
+only `get`, `save`, and chat-keyed `clear` and need no rewrite for the Manager surface.
+
+**Rejected alternative:** require `clearByDraftOrderId` on every conversation adapter and edit
+earlier ticket fakes, or clear by scanning conversations from the application layer. Rejected
+because the first changes earlier tickets' seam and the second exposes list/scan operations the
+conversation interface does not own. The trade-off is that an adapter omitting the optional
+method silently skips Draft-reference cleanup.

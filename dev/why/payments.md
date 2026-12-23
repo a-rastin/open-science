@@ -47,31 +47,35 @@ links for one Deposit, allowing a second payment for the same half.
 conflicting invoices and payable links for one Order and purpose, and the persistence invariant
 allows only one invoice for that target.
 
-## Pre-checkout validates the Deposit but does not settle it
+## Pre-checkout validates the invoice purpose against the Order and does not settle it
 
 **Id:** f4166231-99f1-40e9-a12e-e6fbc0cdb4a6
 **Type:** decision
 **Status:** active
 **Evidence:** inferred
-**Source:** dev/specs/spec-02.md user story 23 and Implementation Decisions ("Payment observation and settlement"); dev/system-design.md §4.3; `src/app/operations/index.ts` (`handlePreCheckout`)
-**Revisit when:** Telegram changes the pre-checkout guarantee, or a payment method can be confirmed before completion
+**Source:** dev/specs/spec-02.md user story 23 and Implementation Decisions ("Payment observation and settlement"); dev/specs/spec-03.md user story 30 and Implementation Decisions ("Cancellation"); dev/system-design.md §4.3; `src/app/operations/index.ts` (`handlePreCheckout`); tests/tdd/spec-03-ticket-05-test-03.ts
+**Revisit when:** Telegram changes the pre-checkout guarantee, a payment method can be confirmed before completion, or another invoice purpose becomes payable
 
 Answering `pre_checkout_query` only checks that the payload resolves to an invoice, the querying
 Telegram user maps to the invoice Order's Customer, currency is `XTR`, amount equals the invoice's
-stored Deposit, the Order is a complete Draft, and no applied unrefunded Deposit exists. It answers
-ok or a Persian rejection and changes no Order, Payment, or invoice state; only an observed
-`successful_payment` can record and apply the Deposit.
+stored amount, the Order still accepts the invoice's purpose — a Deposit only in a complete Draft
+and a Final Payment only in Awaiting Final Payment — and no applied unrefunded Payment exists for
+that Order and purpose. It answers ok or a Persian rejection and changes no Order, Payment, or
+invoice state; only an observed `successful_payment` can record and apply the Deposit.
 
 **Reason:** Telegram's pre-checkout query is permission to proceed with payment, not proof that
 Stars moved; the Customer can still cancel or the payment can fail after ok is answered. Marking
 the Deposit applied or moving the Draft to Awaiting Acceptance at that point would put an unpaid
 Order into the Manager's queue. The same eligibility checks are required again when settlement is
-applied, so money is attached only to a still-eligible Order.
+applied, so money is attached only to a still-eligible Order. Checking the Order's current state
+by purpose also makes pending invoice links stop working when the Order advances or is cancelled,
+without changing or deleting the invoice row.
 
 **Rejected alternative:** mark the Deposit applied and advance the Order when answering
 pre-checkout ok. Rejected because no verified payment has occurred yet; the Order would show as
 awaiting the Manager before any Stars were transferred, and a failed or abandoned payment would
-leave no verified record to reconcile.
+leave no verified record to reconcile. Trusting only the invoice's existence and amount was also
+rejected because a stale link for a cancelled or already-advanced Order would pass pre-checkout.
 
 ## Settlement commits Payment, Order advance, and confirmation job together
 
@@ -142,3 +146,31 @@ one-applied-payment invariant without advancing an Order that did not qualify.
 anyway. Ignoring loses the record needed for a manual refund; applying it would advance an Order
 whose quote does not match the money received or that already has a Deposit. Automatic refund was
 also not chosen: Manager refunds are explicit per Payment.
+
+## Cancellation changes only the Order and leaves Payments and invoices untouched
+
+**Id:** 7557f0db-cfc9-4320-9d48-fd6860b312c8
+**Type:** decision
+**Type:** constraint
+**Status:** active
+**Evidence:** inferred
+**Source:** dev/specs/spec-03.md user stories 27 and 30 and Implementation Decisions ("Cancellation", "Out of Scope"); dev/system-design.md §4.1 and §4.3; `src/modules/ordering/index.ts` (`cancel`); `src/app/operations/index.ts` (`cancelOrder`, `handlePreCheckout`); tests/tdd/spec-03-ticket-05-test-02.ts, tests/tdd/spec-03-ticket-05-test-03.ts
+**Revisit when:** Manager refunds are implemented or cancellation is allowed to settle or void invoices
+
+Cancelling an Order records `cancelledAt`, moves it to Cancelled, releases the Active Order
+slot, and clears any matching Draft conversation reference, but writes no Payment and calls no
+refund. Pending Deposit and Final Payment invoices stay stored and become unpayable because
+pre-checkout checks the Order's current state against the invoice purpose; refunds remain a
+separate fact even when payment has been applied.
+
+**Reason:** cancellation applies to unpaid Drafts and paid Orders alike and may happen when no
+refund is owed or when the Manager decides a refund separately later. Coupling the refund API to
+the cancellation transaction would make cancellation fail on a gateway error and leave money
+movement without its own record. Keeping the invoice history lets the Manager see what was
+billed while the Order state alone disables collection.
+
+**Rejected alternative:** auto-refund applied or unattached Payments during cancellation, or
+delete/void invoices when the Order is cancelled. Rejected because refund policy is a separate
+Manager action defined later and cancellation must be able to close an Order without touching
+Payments; deleting invoices would erase payment history and require Order cancellation to write
+another module's data.
