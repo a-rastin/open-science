@@ -48,3 +48,33 @@ When `deliverables.firstDeliveredAt(orderId)` returns `null`, `feeRequiredAt` gr
 **Reason:** the Revision Window has no start or end without a first released Deliverable, so being inside the window cannot be established. The free path is the exception and requires positive evidence of being at or before the window end with an unspent entitlement; requiring the fee fails closed instead of granting a free revision from unknown timing, while still letting a Delivered Order accept the request.
 
 **Rejected alternative:** throw an invariant error or treat the missing anchor as inside the window and free. Rejected because submission is allowed whenever the Order is Delivered, so throwing would block a valid request, and treating it as free would grant an entitlement with no recorded window evidence.
+
+## Revision Fee invoices are keyed by Revision Request, not only Order and purpose
+
+**Id:** 217ba098-aaf9-4e14-a792-bdb422318d60
+**Type:** decision
+**Status:** active
+**Evidence:** inferred
+**Source:** dev/specs/spec-05.md user stories 14, 25, and 27 and Implementation Decisions ("Submission and fee invoice"); dev/tickets/spec-05/ticket-02.md; `src/app/operations/index.ts` (`ensureRevisionFeeInvoice`, `scheduleRevisionFeePayment`, `payRevisionFee`, `handleRevisionIntakeMessage`); `src/modules/payments/index.ts` (`InvoiceTarget`, `ensureInvoice`); `tests/tdd/spec-05-ticket-02-test-01.ts`; commits 64d4637 and 250b475
+**Revisit when:** an Order can hold only one outstanding Revision Fee invoice, or Revision Fee invoices are reconciled by Order rather than by request
+
+A Revision Fee invoice uses target `{ orderId, purpose: "revision_fee", revisionRequestId }`. `ensureInvoice` therefore reuses an invoice per Revision Request, while two sequential fee-required requests on the same Order receive distinct invoices with distinct `os:invoice:<invoiceId>` payloads. Submission ensures the invoice and schedules its payment message only when creating a new Submitted request with `feeRequired` true; content edits keep the same request and invoice/payment linkage without re-ensuring or resending, while the pay action and Order detail ensure a missing invoice and resend through the deduped `invoice:<invoiceId>:send` job.
+
+**Reason:** Deposit and Final Payment are one per Order and purpose because an Order pays each once. A Revision Fee belongs to a Revision Request, and one Order can later produce another request after withdrawal or fulfilment, so keying only by Order and purpose would let a new request reuse an earlier request's invoice and payment linkage, and an old payable link could settle the wrong request. Adding `revisionRequestId` preserves the Order linkage while isolating requests; reusing the stored invoice row and link across repeated pay actions avoids conflicting payable links for one request.
+
+**Rejected alternative:** key Revision Fee by `{ orderId, purpose }` alone like Deposit and Final Payment, or issue a fresh invoice per pay action. Keying by Order and purpose was rejected because sequential requests would collide on one invoice and its payload; issuing a new invoice per request to pay was rejected because repeated pay actions would produce multiple live links for the same Revision Fee.
+
+## A failed Revision Fee invoice link rolls back the Submitted request
+
+**Id:** 49dab0f4-6120-440e-8fb9-70ef33af7068
+**Type:** decision
+**Status:** active
+**Evidence:** inferred
+**Source:** dev/specs/spec-05.md Implementation Decisions ("Submission and fee invoice"); dev/tickets/spec-05/ticket-02.md; `src/app/operations/index.ts` (`handleRevisionIntakeMessage`, `ensureRevisionFeeInvoice`); `src/modules/payments/index.ts` (`ensureInvoice`); `tests/tdd/spec-05-ticket-02-test-01.ts`; commits 64d4637 and 250b475
+**Revisit when:** invoice link creation moves to a durable job or a Submitted request may exist without a payable invoice
+
+For a new Submitted request with `feeRequired` true, `handleRevisionIntakeMessage` calls `ensureRevisionFeeInvoice` inside the same `uow.run` transaction that creates the request and schedules the `.docx` forward and payment message jobs. `ensureInvoice` calls Telegram `createInvoiceLink` before recording the invoice; if it throws, the whole transaction rolls back, leaving no Submitted request, invoice, or scheduled job, and the error propagates to the intake handler rather than being translated into a revision validation reply.
+
+**Reason:** `ensureInvoice` cannot persist an invoice without a link, and the specification requires the Revision Fee invoice to be ensured in the submission transaction. Committing the request first would briefly create a fee-required Submitted request with no payable invoice and no payment message, forcing the pay action or later confirmation to recover the missing fee artifacts and hiding the Telegram failure from the submission response. Rolling back keeps the request's fee state and invoice linkage consistent and lets the Customer simply resend the request.
+
+**Rejected alternative:** commit the Submitted request, then create the invoice and payment message in a separate transaction or durable job. Rejected because it introduces a recovery state where a fee-required Submitted request has no invoice, and the submission would report success even though the fee payment path failed to materialize.

@@ -4,20 +4,22 @@ name: notifications.md
 
 # Notifications
 
-## Ready notice and Final Payment messages are scheduled in the transaction and attempted immediately after commit
+## Ready notice, Final Payment, and Revision Fee messages are scheduled in the transaction and attempted immediately after commit
 
 **Id:** c1e191d9-83be-4063-9eed-9671ebd5d82b
 **Type:** decision
 **Status:** active
 **Evidence:** inferred
-**Source:** dev/specs/spec-04.md user stories 14–15 and Implementation Decisions ("First readiness", "Final Payment invoice and pre-checkout"); dev/system-design.md §8.1 and job table; `src/app/operations/index.ts` (`uploadDeliverable`, `resendFinalPayment`, `attemptMessage`, `handleJob`, `TELEGRAM_MESSAGE_JOB`); `src/modules/notifications/index.ts`; tests/tdd/spec-04-ticket-02-test-03.ts
+**Source:** dev/specs/spec-04.md user stories 14–15 and Implementation Decisions ("First readiness", "Final Payment invoice and pre-checkout"); dev/specs/spec-05.md user stories 25–26 and Implementation Decisions ("Submission and fee invoice"); dev/system-design.md §8.1 and job table; `src/app/operations/index.ts` (`uploadDeliverable`, `resendFinalPayment`, `ensureRevisionFeeInvoice`, `scheduleRevisionFeePayment`, `attemptMessage`, `handleJob`, `TELEGRAM_MESSAGE_JOB`); `src/modules/notifications/index.ts`; tests/tdd/spec-04-ticket-02-test-03.ts, tests/tdd/spec-05-ticket-02-test-02.ts; commits 1638e74 and 250b475
 **Revisit when:** the scheduler can dispatch a job immediately and report its outcome, or messages no longer need both an immediate attempt and a durable record
 
 The first-upload transaction schedules `telegram.send_message` with `runAt = clock.now()`
 and the dedupe key `order:<orderId>:ready` carrying the ready notice, then after commit
 `attemptMessage` sends that payload directly once. Resending Final Payment from
 `سفارش‌های من` similarly schedules `invoice:<invoiceId>:send` at the current time and attempts
-the message after commit. Immediate send failures are logged as `notification_immediate_failed`
+the message after commit. The Revision Fee payment message uses the same pattern:
+`scheduleRevisionFeePayment` schedules `invoice:<invoiceId>:send` inside the submission or pay
+transaction and `attemptMessage` sends it after commit. Immediate send failures are logged as `notification_immediate_failed`
 and swallowed, leaving the scheduled job pending so the scheduler can retry it; `handleJob`
 dispatches a due `telegram.send_message` job to the Gateway.
 
@@ -75,6 +77,6 @@ scheduled `order:<orderId>:ready` or `invoice:<invoiceId>:send` job pending; if 
 later runs that job, `handleJob` sends the same payload a second time. The ticket tests cover
 immediate success without running due jobs and retry after immediate failure.
 
-**Open question:** whether at-least-once duplicate delivery of the ready notice and payment
-message is acceptable, or a successful immediate attempt must complete the durable job so a
-later scheduler run is a no-op.
+**Open question:** whether at-least-once duplicate delivery of the ready notice, Final Payment,
+and Revision Fee payment messages is acceptable, or a successful immediate attempt must complete
+the durable job so a later scheduler run is a no-op.
