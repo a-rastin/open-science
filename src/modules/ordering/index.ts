@@ -131,6 +131,7 @@ export interface Orders {
   recordDepositSettled(orderId: string): Promise<Order>;
   accept(orderId: string): Promise<Order>;
   cancel(orderId: string, actor: "customer" | "manager"): Promise<Order>;
+  markDeadlineMissed(orderId: string): Promise<void>;
   get(orderId: string): Promise<Order | null>;
   list(filter?: OrderListFilter): Promise<Order[]>;
   listForCustomer(customerPhone: string): Promise<Order[]>;
@@ -359,6 +360,39 @@ export function createOrders({ repository, pricing, clock, idSource }: OrdersDep
         await repository.update(next);
       }
       return next;
+    },
+
+    async markDeadlineMissed(orderId) {
+      const existing = await repository.getById(orderId);
+      if (!existing) {
+        throw new DomainError("ORDER_NOT_FOUND", "سفارش یافت نشد.");
+      }
+      const now = clock.now();
+      if (
+        existing.deadlineMissedAt !== null ||
+        (existing.state !== "in_progress" &&
+          existing.state !== "awaiting_final_payment") ||
+        existing.deadlineAt === null ||
+        now.getTime() < existing.deadlineAt.getTime()
+      ) {
+        return;
+      }
+      const next: Order = {
+        ...existing,
+        deadlineMissedAt: now,
+        updatedAt: now,
+      };
+      if (repository.updateIfState) {
+        const updated = await repository.updateIfState(next, existing.state);
+        if (!updated) {
+          throw new DomainError(
+            "INVALID_STATE_TRANSITION",
+            "این عملیات در وضعیت فعلی سفارش مجاز نیست.",
+          );
+        }
+      } else {
+        await repository.update(next);
+      }
     },
 
     get(orderId) {

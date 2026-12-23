@@ -82,6 +82,8 @@ export interface OperationsScope {
       dedupeKey: string;
       runAt: Date;
       payload: unknown;
+      maxAttempts?: number;
+      backoffMs?: number;
     }): Promise<void>;
   };
 }
@@ -527,9 +529,15 @@ export function createOperations({ uow, gateway, clock, idSource, logger }: Oper
         dedupeKey: `order:${accepted.id}:deadline`,
         runAt: accepted.deadlineAt!,
         payload: { orderId: accepted.id },
+        maxAttempts: 5,
+        backoffMs: 60_000,
       });
       return accepted;
     });
+  }
+
+  async function handleDeadlineDue(orderId: string) {
+    await uow.run((scope) => scope.orders.markDeadlineMissed(orderId));
   }
 
   async function editTitle(chatId: string, orderId: string) {
@@ -805,5 +813,6 @@ export function createOperations({ uow, gateway, clock, idSource, logger }: Oper
     requestDepositPayment,
     acceptOrder,
     cancelOrder,
+    handleDeadlineDue,
   };
 }

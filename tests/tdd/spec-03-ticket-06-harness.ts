@@ -109,6 +109,16 @@ export class FakeScheduler {
   }
 
   restore(snapshot: any[]) {
+    if (this.jobs.length === snapshot.length) {
+      snapshot.forEach((row, index) => {
+        const job = this.jobs[index];
+        for (const key of Object.keys(job)) {
+          if (!(key in row)) delete job[key];
+        }
+        Object.assign(job, structuredClone(row));
+      });
+      return;
+    }
     this.jobs = structuredClone(snapshot);
   }
 
@@ -137,6 +147,7 @@ export class FakeScheduler {
       ran += 1;
       try {
         await handler(job);
+        job.lastError = null;
         job.status = "done";
       } catch (error) {
         job.lastError = (error as Error)?.message ?? String(error);
