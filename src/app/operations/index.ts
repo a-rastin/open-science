@@ -183,6 +183,7 @@ const REVISION_FEE_NOT_REQUIRED_MESSAGE =
   "این درخواست بازنگری رایگان است و نیازی به پرداخت هزینه ندارد.";
 const REVISION_FEE_STALE_MESSAGE =
   "امکان پرداخت هزینهٔ بازنگری برای این درخواست در وضعیت فعلی وجود ندارد.";
+const REVISION_REQUEST_NOT_FOUND_MESSAGE = "درخواست بازنگری یافت نشد.";
 const REVISION_EDIT_LABEL = "ویرایش درخواست بازنگری";
 const REVISION_WITHDRAW_LABEL = "پس گرفتن درخواست";
 const REVISION_REQUEST_LABEL = "درخواست بازنگری";
@@ -1301,6 +1302,39 @@ export function createOperations({
     }
     if (update.currency !== "XTR") return reject(CURRENCY_MESSAGE);
     if (update.totalAmount !== invoice.amountStars) return reject(AMOUNT_MESSAGE);
+
+    if (invoice.purpose === "revision_fee") {
+      if (
+        invoice.amountStars !== REVISION_FEE_STARS ||
+        update.totalAmount !== REVISION_FEE_STARS
+      ) {
+        return reject(AMOUNT_MESSAGE);
+      }
+      const revision = await uow.run(async (scope) => {
+        const revisions = availableRevisions(scope);
+        if (!revisions || !invoice.revisionRequestId) return null;
+        return revisions.get(invoice.revisionRequestId);
+      });
+      if (!revision || revision.orderId !== order.id) {
+        return reject(REVISION_REQUEST_NOT_FOUND_MESSAGE);
+      }
+      if (revision.status !== "submitted") {
+        return reject(REVISION_FEE_STALE_MESSAGE);
+      }
+      if (!revision.feeRequired) {
+        return reject(REVISION_FEE_NOT_REQUIRED_MESSAGE);
+      }
+      const applied = await uow.run((scope) =>
+        scope.payments.findApplied({
+          orderId: order.id,
+          purpose: "revision_fee",
+          revisionRequestId: revision.id,
+        }),
+      );
+      if (applied) return reject(REVISION_FEE_ALREADY_PAID_MESSAGE);
+      return gateway.answerPreCheckoutQuery({ preCheckoutQueryId, ok: true });
+    }
+
     const payable =
       invoice.purpose === "deposit"
         ? isCompleteDraft(order)
