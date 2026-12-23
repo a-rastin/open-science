@@ -183,6 +183,8 @@ const REVISION_FEE_NOT_REQUIRED_MESSAGE =
   "این درخواست بازنگری رایگان است و نیازی به پرداخت هزینه ندارد.";
 const REVISION_FEE_STALE_MESSAGE =
   "امکان پرداخت هزینهٔ بازنگری برای این درخواست در وضعیت فعلی وجود ندارد.";
+const REVISION_FEE_RECORDED_MESSAGE =
+  "هزینهٔ بازنگری شما ثبت شد و درخواست در انتظار تأیید مدیر است.";
 const REVISION_REQUEST_NOT_FOUND_MESSAGE = "درخواست بازنگری یافت نشد.";
 const REVISION_EDIT_LABEL = "ویرایش درخواست بازنگری";
 const REVISION_WITHDRAW_LABEL = "پس گرفتن درخواست";
@@ -1357,6 +1359,7 @@ export function createOperations({
   }
 
   async function handleSuccessfulPayment(update: TelegramUpdate) {
+    let settledReply: { chatId: string; text: string } | null = null;
     await uow.run(async (scope) => {
       const invoice = await scope.payments.findInvoiceByPayload(update.invoicePayload ?? "");
       if (!invoice) {
@@ -1366,6 +1369,90 @@ export function createOperations({
           invoicePayload: update.invoicePayload,
           telegramPaymentChargeId: update.telegramPaymentChargeId,
         });
+        return;
+      }
+
+      if (invoice.purpose === "revision_fee") {
+        const revisions = availableRevisions(scope);
+        const revision =
+          revisions && invoice.revisionRequestId
+            ? await revisions.get(invoice.revisionRequestId)
+            : null;
+        if (!revision || revision.orderId !== invoice.orderId) {
+          logger?.warn({
+            event: "payment_anomaly",
+            reason: "revision_request_not_found",
+            invoicePayload: update.invoicePayload,
+            telegramPaymentChargeId: update.telegramPaymentChargeId,
+            invoiceId: invoice.id,
+            orderId: invoice.orderId,
+            revisionRequestId: invoice.revisionRequestId,
+          });
+          return;
+        }
+
+        const recorded = await scope.payments.recordSuccessfulPayment({
+          id: idSource.next(),
+          orderId: invoice.orderId,
+          revisionRequestId: invoice.revisionRequestId,
+          purpose: invoice.purpose,
+          amountStars: update.totalAmount ?? 0,
+          telegramPaymentChargeId: update.telegramPaymentChargeId ?? "",
+          providerPaymentChargeId: update.providerPaymentChargeId ?? "",
+          telegramUserId: update.userId,
+          paidAt: clock.now(),
+        });
+        if (!recorded.isNew) return;
+
+        if (
+          update.currency !== "XTR" ||
+          update.totalAmount !== invoice.amountStars ||
+          invoice.amountStars !== REVISION_FEE_STARS
+        ) {
+          logger?.warn({
+            event: "payment_anomaly",
+            reason: "invoice_mismatch",
+            paymentId: recorded.payment.id,
+            invoiceId: invoice.id,
+            orderId: invoice.orderId,
+          });
+          return;
+        }
+
+        if (revision.status !== "submitted" || !revision.feeRequired) {
+          logger?.warn({
+            event: "payment_anomaly",
+            reason: "revision_fee_not_payable",
+            paymentId: recorded.payment.id,
+            invoiceId: invoice.id,
+            orderId: invoice.orderId,
+            revisionRequestId: revision.id,
+          });
+          return;
+        }
+
+        const applied = await scope.payments.findApplied({
+          orderId: invoice.orderId,
+          purpose: "revision_fee",
+          revisionRequestId: revision.id,
+        });
+        if (applied) {
+          logger?.warn({
+            event: "payment_anomaly",
+            reason: "revision_fee_already_applied",
+            paymentId: recorded.payment.id,
+            invoiceId: invoice.id,
+            orderId: invoice.orderId,
+            revisionRequestId: revision.id,
+          });
+          return;
+        }
+
+        await scope.payments.markApplied(recorded.payment.id);
+        settledReply = {
+          chatId: update.chatId,
+          text: REVISION_FEE_RECORDED_MESSAGE,
+        };
         return;
       }
 
@@ -1482,6 +1569,7 @@ export function createOperations({
         },
       });
     });
+    if (settledReply) await gateway.sendMessage(settledReply);
   }
 
   async function handleSendDocumentJob(payload: {
