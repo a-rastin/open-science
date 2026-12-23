@@ -15,6 +15,12 @@ import type {
   Deliverables,
   TelegramFileRef,
 } from "../../modules/deliverables/index";
+import type {
+  RevisionContentInput,
+  RevisionDocument,
+  RevisionRequest,
+  Revisions,
+} from "../../modules/revisions/index";
 import {
   FINAL_PAYMENT_LABEL,
   finalPaymentMessage,
@@ -40,6 +46,7 @@ export interface TelegramUpdate {
   invoicePayload?: string;
   telegramPaymentChargeId?: string;
   providerPaymentChargeId?: string;
+  document?: RevisionDocument;
 }
 
 export interface OperationsGateway {
@@ -90,6 +97,7 @@ export interface OperationsScope {
   orders: Orders;
   payments: Payments;
   deliverables: Deliverables;
+  revisions?: Revisions;
   scheduler: {
     schedule(job: {
       kind: string;
@@ -111,6 +119,7 @@ export interface OperationsDependencies {
   gateway: OperationsGateway;
   clock: { now(): Date };
   idSource: { next(): string };
+  managerChatId?: string;
   logger?: { warn(...args: unknown[]): void };
 }
 
@@ -161,6 +170,19 @@ const PAYMENT_REQUIRED_MESSAGE =
   "برای دریافت فایل‌ها ابتدا مبلغ تسویه نهایی سفارش را پرداخت کنید.";
 const NO_RELEASED_DELIVERABLE_MESSAGE =
   "هنوز نسخهٔ تحویل‌شده‌ای برای این سفارش وجود ندارد.";
+const REVISION_INTAKE_PROMPT =
+  "لطفاً متن درخواست بازنگری خود را بنویسید یا یک فایل docx بفرستید. می‌توانید متن و فایل docx را با هم بفرستید.";
+const REVISION_WITHDRAWN_MESSAGE = "درخواست بازنگری شما پس گرفته شد.";
+const REVISION_EDIT_LABEL = "ویرایش درخواست بازنگری";
+const REVISION_WITHDRAW_LABEL = "پس گرفتن درخواست";
+const REVISION_REQUEST_LABEL = "درخواست بازنگری";
+const REVISION_INTAKE_ERROR_CODES = new Set([
+  "DOCX_INVALID",
+  "INVALID_INPUT",
+  "INVALID_STATE_TRANSITION",
+  "REVISION_ACTIVE_EXISTS",
+  "REVISION_NOT_EDITABLE",
+]);
 
 function isDomainError(error: unknown, code: string): boolean {
   return error instanceof Error && (error as { code?: string }).code === code;
@@ -239,9 +261,24 @@ function orderDetailText(order: Order): string {
   return lines.join("\n");
 }
 
+function revisionFeeStatusText(request: RevisionRequest): string {
+  return request.feeRequired
+    ? "وضعیت هزینهٔ بازنگری: نیازمند پرداخت هزینه ۱۰۰ ستاره است."
+    : "وضعیت هزینهٔ بازنگری: رایگان است و هزینه ندارد.";
+}
+
+function revisionSavedReply(request: RevisionRequest, updated: boolean): string {
+  const head = updated
+    ? "درخواست بازنگری شما به‌روزرسانی شد."
+    : "درخواست بازنگری شما ثبت شد.";
+  return `${head} ${revisionFeeStatusText(request)}`;
+}
+
 function orderActionsKeyboard(
   order: Order,
   hasReleasedDeliverable = false,
+  revisionsAvailable = false,
+  activeRevision: RevisionRequest | null = null,
 ): ReplyMarkup | undefined {
   const rows: TelegramButton[][] = [];
   if (order.state === "draft") {
@@ -270,6 +307,29 @@ function orderActionsKeyboard(
       },
     ]);
   }
+  if (revisionsAvailable && order.state === "delivered") {
+    if (!activeRevision) {
+      rows.push([
+        {
+          text: REVISION_REQUEST_LABEL,
+          callback_data: `order:revise:${order.id}`,
+        },
+      ]);
+    } else if (activeRevision.status === "submitted") {
+      rows.push([
+        {
+          text: REVISION_EDIT_LABEL,
+          callback_data: `revision:edit:${activeRevision.id}`,
+        },
+      ]);
+      rows.push([
+        {
+          text: REVISION_WITHDRAW_LABEL,
+          callback_data: `revision:withdraw:${activeRevision.id}`,
+        },
+      ]);
+    }
+  }
   return rows.length > 0 ? { inline_keyboard: rows } : undefined;
 }
 
@@ -294,7 +354,14 @@ function isCompleteDraft(
   );
 }
 
-export function createOperations({ uow, gateway, clock, idSource, logger }: OperationsDependencies) {
+export function createOperations({
+  uow,
+  gateway,
+  clock,
+  idSource,
+  managerChatId,
+  logger,
+}: OperationsDependencies) {
   function send(chatId: string, text: string, replyMarkup?: ReplyMarkup) {
     return gateway.sendMessage({ chatId, text, replyMarkup });
   }
@@ -524,19 +591,204 @@ export function createOperations({ uow, gateway, clock, idSource, logger }: Oper
     return { customerPhone: customer.phone, order };
   }
 
+  function availableRevisions(scope: OperationsScope): Revisions | null {
+    const candidate = scope.revisions as Partial<Revisions> | undefined;
+    return candidate && typeof candidate.findActiveForOrder === "function"
+      ? (candidate as Revisions)
+      : null;
+  }
+
   async function showOrderDetail(chatId: string, orderId: string) {
     const owned = await loadOwnedOrder(chatId, orderId);
     if (!owned) return;
-    const hasReleasedDeliverable =
-      owned.order.state === "delivered" &&
-      (await uow.run((scope) => orderVersions(scope, orderId))).some(
-        (version) => version.deliveredAt !== null,
-      );
-    const actions = orderActionsKeyboard(owned.order, hasReleasedDeliverable);
+    const revisionState = await uow.run(async (scope) => {
+      const hasReleasedDeliverable =
+        owned.order.state === "delivered" &&
+        (await orderVersions(scope, orderId)).some(
+          (version) => version.deliveredAt !== null,
+        );
+      const revisions = availableRevisions(scope);
+      const activeRevision = revisions
+        ? await revisions.findActiveForOrder(orderId)
+        : null;
+      return {
+        hasReleasedDeliverable,
+        revisionsAvailable: Boolean(revisions),
+        activeRevision,
+      };
+    });
+    const lines = [orderDetailText(owned.order)];
+    if (revisionState.activeRevision) {
+      lines.push(revisionFeeStatusText(revisionState.activeRevision));
+    }
+    const actions = orderActionsKeyboard(
+      owned.order,
+      revisionState.hasReleasedDeliverable,
+      revisionState.revisionsAvailable,
+      revisionState.activeRevision,
+    );
     if (actions) {
-      await send(chatId, orderDetailText(owned.order), actions);
+      await send(chatId, lines.join("\n"), actions);
     } else {
-      await send(chatId, orderDetailText(owned.order));
+      await send(chatId, lines.join("\n"));
+    }
+  }
+
+  async function loadOwnedRevision(chatId: string, requestId: string) {
+    const customer = await uow.run((scope) => scope.customers.requireByChat(chatId));
+    const info = await uow.run(async (scope) => {
+      const revisions = availableRevisions(scope);
+      if (!revisions) return null;
+      const request = await revisions.get(requestId);
+      if (!request) return null;
+      const order = await scope.orders.get(request.orderId);
+      return { request, order };
+    });
+    if (!info || !info.order || info.order.customerPhone !== customer.phone) {
+      await send(chatId, ORDER_NOT_ACCESSIBLE_MESSAGE);
+      return null;
+    }
+    return { request: info.request, order: info.order };
+  }
+
+  async function startRevisionIntake(chatId: string, orderId: string) {
+    const owned = await loadOwnedOrder(chatId, orderId);
+    if (!owned) return;
+    const state = await uow.run(async (scope) => {
+      const revisions = availableRevisions(scope);
+      return {
+        available: Boolean(revisions),
+        active: revisions ? await revisions.findActiveForOrder(orderId) : null,
+      };
+    });
+    if (!state.available || owned.order.state !== "delivered" || state.active) {
+      await send(chatId, STALE_CALLBACK_MESSAGE);
+      return;
+    }
+    await uow.run((scope) =>
+      scope.conversations.save({
+        chatId,
+        step: "revision_intake",
+        draftOrderId: orderId,
+      }),
+    );
+    await send(chatId, REVISION_INTAKE_PROMPT);
+  }
+
+  async function editRevisionRequest(chatId: string, requestId: string) {
+    const info = await loadOwnedRevision(chatId, requestId);
+    if (!info) return;
+    if (info.order.state !== "delivered" || info.request.status !== "submitted") {
+      await send(chatId, STALE_CALLBACK_MESSAGE);
+      return;
+    }
+    await uow.run((scope) =>
+      scope.conversations.save({
+        chatId,
+        step: "revision_intake",
+        draftOrderId: info.order.id,
+      }),
+    );
+    await send(chatId, REVISION_INTAKE_PROMPT);
+  }
+
+  async function withdrawRevisionRequest(chatId: string, requestId: string) {
+    const info = await loadOwnedRevision(chatId, requestId);
+    if (!info) return;
+    if (info.order.state !== "delivered" || info.request.status !== "submitted") {
+      await send(chatId, STALE_CALLBACK_MESSAGE);
+      return;
+    }
+    try {
+      await uow.run(async (scope) => {
+        const revisions = availableRevisions(scope);
+        if (!revisions) {
+          throw new DomainError("REVISION_NOT_EDITABLE", STALE_CALLBACK_MESSAGE);
+        }
+        await revisions.withdraw(requestId);
+        await scope.conversations.save({ chatId, step: null, draftOrderId: null });
+      });
+    } catch (error) {
+      if (
+        isDomainError(error, "REVISION_NOT_EDITABLE") ||
+        isDomainError(error, "INVALID_STATE_TRANSITION")
+      ) {
+        await send(chatId, STALE_CALLBACK_MESSAGE);
+        return;
+      }
+      throw error;
+    }
+    await send(chatId, REVISION_WITHDRAWN_MESSAGE);
+  }
+
+  function revisionContentFromUpdate(update: TelegramUpdate): RevisionContentInput {
+    const text = (update.text ?? "").trim();
+    if (update.document) {
+      return text.length > 0
+        ? { text, docx: update.document }
+        : { docx: update.document };
+    }
+    return { text };
+  }
+
+  async function handleRevisionIntakeMessage(
+    chatId: string,
+    orderId: string,
+    update: TelegramUpdate,
+  ) {
+    const state = await uow.run(async (scope) => {
+      const revisions = availableRevisions(scope);
+      if (!revisions) return { stale: true, active: null };
+      const order = await scope.orders.get(orderId);
+      if (!order || order.state !== "delivered") return { stale: true, active: null };
+      const active = await revisions.findActiveForOrder(orderId);
+      if (active && active.status !== "submitted") return { stale: true, active: null };
+      return { stale: false, active };
+    });
+    if (state.stale) {
+      await send(chatId, STALE_CALLBACK_MESSAGE);
+      return;
+    }
+
+    const content = revisionContentFromUpdate(update);
+    try {
+      const result = await uow.run(async (scope) => {
+        const revisions = availableRevisions(scope)!;
+        let request: RevisionRequest;
+        let updated = false;
+        if (state.active) {
+          request = await revisions.updateContent(state.active.id, content);
+          updated = true;
+        } else {
+          request = await revisions.submit(orderId, content);
+        }
+        if (content.docx) {
+          await scope.scheduler.schedule({
+            kind: "telegram.send_document",
+            dedupeKey: `revision:${request.id}:docx:${request.docxFileUniqueId}`,
+            runAt: clock.now(),
+            payload: {
+              revisionRequestId: request.id,
+              chatId: managerChatId ?? "",
+              fileId: request.docxFileId,
+              fileName: request.docxFileName,
+            },
+            maxAttempts: 8,
+            backoffMs: 5_000,
+          });
+        }
+        return { request, updated };
+      });
+      await send(chatId, revisionSavedReply(result.request, result.updated));
+    } catch (error) {
+      if (
+        error instanceof Error &&
+        REVISION_INTAKE_ERROR_CODES.has((error as { code?: string }).code ?? "")
+      ) {
+        await send(chatId, error.message);
+        return;
+      }
+      throw error;
     }
   }
 
@@ -798,6 +1050,14 @@ export function createOperations({ uow, gateway, clock, idSource, logger }: Oper
     }
 
     const conversation = await uow.run((scope) => scope.conversations.get(chatId));
+    if (conversation?.step === "revision_intake") {
+      if (!conversation.draftOrderId) {
+        await send(chatId, STALE_CALLBACK_MESSAGE);
+        return;
+      }
+      await handleRevisionIntakeMessage(chatId, conversation.draftOrderId, update);
+      return;
+    }
     const draftOrderId = conversation?.draftOrderId;
     if (!draftOrderId) return;
 
@@ -855,6 +1115,19 @@ export function createOperations({ uow, gateway, clock, idSource, logger }: Oper
         await resendFinalPayment(chatId, orderId);
       } else if (action === "files") {
         await resendDeliverableFiles(chatId, orderId);
+      } else if (action === "revise") {
+        await startRevisionIntake(chatId, orderId);
+      }
+      return;
+    }
+
+    if (kind === "revision") {
+      const [action, ...idParts] = value.split(":");
+      const requestId = idParts.join(":");
+      if (action === "edit") {
+        await editRevisionRequest(chatId, requestId);
+      } else if (action === "withdraw") {
+        await withdrawRevisionRequest(chatId, requestId);
       }
       return;
     }
@@ -1088,8 +1361,23 @@ export function createOperations({ uow, gateway, clock, idSource, logger }: Oper
       return;
     }
     if (job.kind === "telegram.send_document") {
+      const payload = job.payload as {
+        fileId?: string;
+        fileName?: string;
+        chatId: string;
+        orderId?: string;
+        versionId?: string;
+      };
+      if (typeof payload?.fileId === "string") {
+        await gateway.sendDocument({
+          chatId: payload.chatId,
+          fileId: payload.fileId,
+          fileName: payload.fileName,
+        });
+        return;
+      }
       await handleSendDocumentJob(
-        job.payload as { orderId: string; versionId: string; chatId: string },
+        payload as { orderId: string; versionId: string; chatId: string },
       );
       return;
     }
