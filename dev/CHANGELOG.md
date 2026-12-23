@@ -8,6 +8,21 @@ name: CHANGELOG.md
 
 ### Added
 
+- Manager Order cancellation at `POST /manager/orders/:orderId/cancel` from the detail page's
+  `لغو سفارش` action, offered only in Manager-cancellable states, requiring the Manager session
+  and CSRF token, returning a 303 redirect with a Persian flash message on success,
+  re-rendering the detail page with a Persian guard reason on failure, and rejecting stale or
+  repeated submissions without change.
+- Actor-aware `Orders.cancel` matrix allowing Customer cancellation only in Draft and Manager
+  cancellation in Draft, Awaiting Acceptance, In Progress, and Awaiting Final Payment, rejecting
+  Delivered, In Revision, and Cancelled with `INVALID_STATE_TRANSITION`, recording
+  `cancelledAt`, moving the Order to Cancelled, and rejecting concurrent transitions through
+  `updateIfState` while leaving Payments untouched.
+- Single-transaction Manager cancellation that also clears the chat's draft reference, releasing
+  the Active Order slot for a new Order and rolling back both changes on failure.
+- Purpose-aware pre-checkout validation accepting Deposit only for a complete Draft and Final
+  Payment only for Awaiting Final Payment Orders, so cancelled Orders reject payment with a
+  Persian reason, and matching applied Payments by the invoice's purpose.
 - Manager Order acceptance at `POST /manager/orders/:orderId/accept` from the detail page's
   `پذیرش سفارش` action, offered only in Awaiting Acceptance, requiring the Manager session and CSRF
   token, returning a 303 redirect with a Persian flash message on success or re-rendering the
