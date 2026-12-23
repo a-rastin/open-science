@@ -210,3 +210,37 @@ exists rather than surfacing the wiring bug.
 **Rejected alternative:** require `listVersions` everywhere and update every earlier harness to
 supply a Deliverable stub. Rejected because it changes earlier tickets' tests for a later
 ticket's need.
+
+## Replacement upload branches before first readiness and rejects stale Orders before registering
+
+**Id:** 8a775a8e-1b8a-421e-9dad-0ad5ac771e9c
+**Type:** decision
+**Status:** active
+**Evidence:** inferred
+**Source:** dev/tickets/spec-04/ticket-06.md; dev/specs/spec-04.md user stories 19–22 and 41 and Implementation Decisions ("Replacement before payment", "Ordering guards", "Error codes and copy"); `src/app/operations/index.ts` (`uploadDeliverable`); `src/app/server.ts` (`uploadDeliverableRoute`, `orderDetailPage`); tests/tdd/spec-04-ticket-06-test-02.ts; commit 4205714
+**Revisit when:** replacement uploads are allowed in other states, or first readiness and replacement can share one transition without changing Order state, Deadline, invoice, or notice
+
+`Operations.uploadDeliverable` reads the Order inside the transaction and rejects every state
+except In Progress and Awaiting Final Payment with `INVALID_STATE_TRANSITION` before calling
+`deliverables.registerVersion`; a missing Order yields `ORDER_NOT_FOUND`. For Awaiting Final
+Payment it registers only the next unreleased version and returns the unchanged Order with
+`message: null`: it never calls `orders.attachReadyDeliverable`, ensures no invoice, and
+schedules no ready notice. The dashboard upload route repeats the state check before writing
+temporary bytes and again inside the upload lock before relaying to Telegram, rendering the
+expanded Persian copy (covering In Progress and Awaiting Final Payment) with the
+`INVALID_STATE_TRANSITION` error code.
+
+**Reason:** first readiness is the In Progress transition that moves the Order to Awaiting Final
+Payment, records readiness, ensures the Final Payment invoice, and enqueues the ready notice.
+Reusing that path for a replacement would repeat those effects or require making
+`attachReadyDeliverable` harmless in a state where it does not apply. Branching before the
+readiness work keeps Order state, Deadline, invoice, and notice untouched, while checking state
+before `registerVersion` and before the relay means a stale callback or tab leaves no Deliverable
+version, job, message, temp file, or unreferenced Telegram upload behind.
+
+**Rejected alternative:** register the version and rely on a guarded transition or transaction
+rollback to reject stale states, or call an idempotent `attachReadyDeliverable` from Awaiting
+Final Payment. Rejected because rejecting only after registration still relays bytes for stale
+requests and ties the side-effect-free guarantee to rollback, while an idempotent readiness call
+mixes two lifecycle meanings in one guard and risks re-ensuring or re-notifying during a
+replacement.

@@ -34,7 +34,7 @@ name: index
 
 ## D
 
-- [deliverables.md](deliverables.md) — central-directory zip validation, process-wide upload serialization, relay-before-transaction ordering, computed append-only version numbering, stored-reference delivery with release re-check, highest-released file resend, and optional `listVersions` scope compatibility
+- [deliverables.md](deliverables.md) — central-directory zip validation, process-wide upload serialization, relay-before-transaction ordering, computed append-only version numbering, stored-reference delivery with release re-check, highest-released file resend, side-effect-free replacement upload branching before readiness, and optional `listVersions` scope compatibility
 
 ## E
 
