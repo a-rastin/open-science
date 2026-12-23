@@ -57,3 +57,49 @@ restarts and span instances, trust only the socket address, or count only succes
 deliveries. Rejected because the single process does not need shared state for a short
 anti-spam window, the socket address behind Caddy collapses all clients into one bucket, and
 counting only successful sends lets a failing gateway or DB be hammered without limit.
+
+## Logout flash is carried by a short-lived cookie
+
+**Id:** 5b81a274-d553-45f8-afec-cc48afd234b8
+**Type:** decision
+**Status:** active
+**Evidence:** inferred
+**Source:** dev/specs/spec-03.md user stories 12 and 38 and Implementation Decisions ("HTTP surface and protection"); dev/system-design.md §2.6; `src/app/server.ts` (`logout`, `loginPage`, `FLASH_COOKIE`); tests/tdd/spec-03-ticket-02-test-05.ts
+**Revisit when:** flash messages must appear on authenticated pages, or the dashboard adopts a server-side session flash store
+
+Successful logout deletes the session row, clears `os_manager_session`, and sets a separate
+`os_manager_flash` cookie with the URL-encoded Persian message, `HttpOnly`, `Secure`,
+`SameSite=Lax`, `Path=/`, and a 60-second `Max-Age`. `GET /manager/login` decodes, escapes, and
+renders the flash above the login form.
+
+**Reason:** logout deletes the session before redirecting, so no server-side session remains to
+carry a one-time message, and a separate cookie keeps the flash working without introducing
+storage just for logout. Keeping it in a cookie also avoids putting the message in the redirect
+URL, where it would be user-editable and appear in browser history and access logs. The short
+lifetime bounds how long the message can reappear on a refresh.
+
+**Rejected alternative:** pass the flash as a query parameter on the redirect to `/manager/login`,
+or store it server-side keyed by session. Rejected because a query parameter exposes mutable
+message text in URLs and logs, and a server-side flash would need to outlive the session row that
+logout deletes or use another store.
+
+## Logout revokes only the presented session
+
+**Id:** 79e5ce45-d304-4f92-83f7-5db55b1a87fe
+**Type:** decision
+**Status:** active
+**Evidence:** inferred
+**Source:** dev/specs/spec-03.md user story 12 and Implementation Decisions ("Manager identity and authentication"); dev/system-design.md §2.6; `src/modules/manager-console/index.ts` (`logout`); tests/tdd/spec-03-ticket-02-test-02.ts
+**Revisit when:** the Manager needs a "log out everywhere" action or a session list in the dashboard
+
+`logout(rawSessionToken)` deletes the session row whose token hash matches the presented cookie
+and leaves other session rows for the same Manager untouched, so another browser or device that
+logged in separately stays authenticated.
+
+**Reason:** each verification creates an independent session per browser login, and logout ends
+access for the presented session, matching the shared-device use case; the single-Manager model
+does not make all sessions one shared credential. Revoking every session on each logout would
+sign the Manager out of other devices unexpectedly.
+
+**Rejected alternative:** delete all Manager sessions on logout. Rejected because a logout on one
+browser or shared device should not terminate sessions established elsewhere.

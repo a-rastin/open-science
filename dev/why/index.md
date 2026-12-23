@@ -52,7 +52,7 @@ name: index
 
 ## M
 
-- [manager-auth.md](manager-auth.md) — challenge persistence before link delivery and in-memory forwarded-IP rate limiting
+- [manager-auth.md](manager-auth.md) — challenge persistence before link delivery, in-memory forwarded-IP rate limiting, logout flash cookie, and single-session logout
 
 ## N
 
