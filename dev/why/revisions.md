@@ -200,3 +200,18 @@ The existing deliverable upload form and route accept an In Revision Order only 
 
 **Rejected alternative:** add a separate revision upload route or operation, or mark the Order Delivered with a generic update or by reusing `attachReadyDeliverable`. A separate path duplicates the multipart, validation, relay, and cleanup pipeline; reusing readiness would repeat or require suppressing Final Payment and notice side effects, and an unguarded update would lose the conditional In Revision guard against a concurrent change.
 
+## Revision deadline handling is Confirmed-scoped and stale guard misses complete the due job silently
+
+**Id:** 0b0eaed1-4270-418e-8806-590b5e7031ee
+**Type:** decision
+**Status:** active
+**Evidence:** inferred
+**Source:** dev/specs/spec-05.md user stories 41–42 and Implementation Decisions ("Deadlines and overdue"); dev/tickets/spec-05/ticket-07.md; `src/modules/revisions/index.ts` (`markDeadlineMissed`); `src/app/operations/index.ts` (`confirmRevision`, `handleJob`); `src/app/server.ts` (`isRevisionOverdue`, `orderDetailPage`, `revisionsPage`); tests/tdd/spec-05-ticket-07-test-01.ts, tests/tdd/spec-05-ticket-07-test-02.ts, tests/tdd/spec-05-ticket-07-test-03.ts; commits 06bc054 and 01ede3b
+**Revisit when:** a Fulfilled or Withdrawn Revision Request must keep showing a historical overdue marker, or Revision deadline marking moves away from the conditional Confirmed guard
+
+`Revisions.markDeadlineMissed(id)` re-reads the request and writes only when `status` is `confirmed`, `deadlineMissedAt` is null, `turnaroundDeadlineAt` is non-null, and the execution-time Clock is at or after the deadline. It stores `deadlineMissedAt = now` (the run's Clock time, not the scheduled due instant) and `updatedAt`, using `repository.updateIfStatus(next, "confirmed")`, and returns `null` on any guard miss or lost conditional write. `Operations.handleJob` throws only for an invalid payload or missing request or Revisions wiring; a request fulfilled or withdrawn before a retry yields `null` and the job completes. `isRevisionOverdue(request, now)` returns false unless `status` is `confirmed`, then true when `deadlineMissedAt` is set or `now` is strictly after `turnaroundDeadlineAt`. The exact deadline instant is not overdue, and a persisted marker on a Fulfilled or Withdrawn request is not shown as overdue in the revisions queue or Order detail.
+
+**Reason:** only a Confirmed Revision Request is still waiting on the fixed four-day turnaround for Manager judgment; Fulfilled and Withdrawn requests are already resolved. Unlike an Order's historical missed-Deadline marker, which outranks state, the Revision marker should stop displaying overdue once the request leaves Confirmed, and a stale retry must neither mark it nor turn an already-satisfied guard into a failed or retried job. Recording the run's Clock time matches the Order policy of preserving the first observed miss rather than the agreed due instant, and the conditional write keeps a concurrent fulfilment from receiving a late marker.
+
+**Rejected alternative:** mirror Order semantics by letting the persisted marker outrank state in overdue visibility and having `markDeadlineMissed` throw like `Orders.markDeadlineMissed` when the conditional update loses a race. Rejected because a Fulfilled or Withdrawn request would remain flagged overdue after the Manager resolved it, and a retry racing fulfilment would fail and retry for an outcome that is already correct. Storing the turnaround deadline or scheduled run time instead of the execution Clock was also rejected for the same reason as Orders: it conflates the agreed due instant with the first observed miss.
+
