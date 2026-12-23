@@ -56,7 +56,7 @@ name: index
 
 ## O
 
-- [ordering.md](ordering.md) — frozen quotes, and the even-total halves rule
+- [ordering.md](ordering.md) — frozen quotes, the even-total halves rule, and Title-lock enforcement on save
 
 ## P
 

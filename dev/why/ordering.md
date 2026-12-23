@@ -48,3 +48,26 @@ for that property, so nothing in the code states or enforces the dependency.
 **Consequence:** an odd base price or an odd surcharge yields fractional Stars and breaks the
 persistence invariant at the first complete Draft, with no error pointing at the price constant.
 Change prices in pairs, or add an explicit rounding rule and update the invariant with it.
+
+## Title-lock is enforced when saving an edited Title, not only when offering the action
+
+**Id:** b51993b3-69ec-439e-a952-51c2b51b1d1a
+**Type:** constraint
+**Status:** active
+**Evidence:** inferred
+**Source:** dev/specs/spec-02.md user stories 34–35 and Implementation Decisions ("Order lifecycle in this slice", "Error codes"); dev/system-design.md §4.1 and §9.3 ("Title edit"); `src/modules/ordering/index.ts` (`updateTitle`); `src/app/operations/index.ts` (`editTitle`, `submitEditedTitle`); tests/tdd/spec-02-ticket-05-test-01.ts
+**Revisit when:** Title becomes editable after acceptance, or acceptance no longer races an open Title-edit prompt
+
+`ویرایش عنوان` is offered only in Draft and Awaiting Acceptance, the callback re-checks those states
+before prompting, and `Orders.updateTitle` checks the state again on save and rejects every other
+state with `TITLE_LOCKED`. Only those two states allow the change; an edit already in progress when
+the Manager accepts the Order is stopped when the new text is saved and leaves the Title unchanged.
+
+**Reason:** the Manager can accept an Order while the Customer is still typing a new Title, so hiding
+the button and checking state when the callback arrives cannot protect an Order that was editable at
+prompt time. Enforcement has to sit on the write path so a save started before acceptance cannot
+change a locked Order.
+
+**Rejected alternative:** rely only on hiding the action and checking state when the callback opens
+the edit prompt. Rejected because the state can change between the prompt and the reply, leaving an
+open edit conversation able to write to an Order whose Title is already locked.
