@@ -71,3 +71,28 @@ change a locked Order.
 **Rejected alternative:** rely only on hiding the action and checking state when the callback opens
 the edit prompt. Rejected because the state can change between the prompt and the reply, leaving an
 open edit conversation able to write to an Order whose Title is already locked.
+
+## A recorded missed Deadline outranks state while Clock-derived overdue is state-scoped
+
+**Id:** a09cd4be-6a5d-4a9b-a83d-a2820628e7a9
+**Type:** decision
+**Status:** active
+**Evidence:** inferred
+**Source:** dev/specs/spec-03.md user stories 31 and 33 and Implementation Decisions ("Deadline job and overdue visibility"); dev/system-design.md §7 ("Overdue visibility"); `src/modules/ordering/index.ts` (`isOrderOverdue`); tests/tdd/spec-03-ticket-03-test-03.ts
+**Revisit when:** Deadline job timing changes, or delivered and cancelled Orders stop keeping a historical missed-Deadline marker
+
+`isOrderOverdue(order, now)` returns true whenever `deadlineMissedAt` is set, regardless of
+the Order's state or the Clock. Only when no miss was recorded does it require the state to be
+In Progress or Awaiting Final Payment and `now` to be strictly after `deadlineAt`.
+
+**Reason:** the two branches answer different questions. The persisted marker records that the
+Order was already late while it was eligible, so a later delivery or cancellation does not erase
+that history; the Clock branch surfaces an overdue Order before the Deadline job has run, but only
+for the two states still on the clock, so Delivered, In Revision, and Cancelled Orders do not
+become overdue as time passes. Strict `>` follows "past its Deadline"; at the exact Deadline only
+a recorded marker shows overdue.
+
+**Rejected alternative:** apply the state filter to the persisted marker too, or derive overdue
+from the Clock alone. Applying the state filter first would hide a recorded miss once the Order
+leaves those states, and Clock-only derivation would miss a recorded miss after delivery and mark
+finished Orders overdue later.
