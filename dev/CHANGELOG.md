@@ -8,6 +8,8 @@ name: CHANGELOG.md
 
 ### Added
 
+- Committed `.env.example` documenting the complete environment contract with required variables, optional defaults, purposes, and placeholder secret values and no real credentials.
+- Ticket contract tests at the `parseConfig` seam covering every required and defaulted environment variable, required-variable failures, defaults, positive whole-integer and `http`/`https` URL validation, secret non-echo, and a valid `.env.example` that parses with the documented defaults.
 - Payment-gate queries for Deposit, Final Payment, and Revision Fee excluding refunded Payments by returning only applied unrefunded rows from `findApplied`, keeping refunded Payments visible on Order and Revision surfaces for audit and never deleting them, and freeing the applied-unrefunded slot so a replacement successful payment can be recorded and applied on a new Payment row.
 - Refunded Revision Fee confirmation rejection with `REVISION_FEE_UNPAID`, keeping the request Submitted, fee unpaid, and Order Delivered, re-sending the existing fee payment message after commit as a best-effort immediate attempt while reusing the stored invoice, and allowing a replacement successful Revision Fee payment on the same request to be applied and then satisfy confirmation.
 - Refund lifecycle separation preserving Order state when an applied Deposit or Final Payment is refunded, keeping cancellation independent of refunds so cancelling an Order refunds nothing automatically, and retaining applied, unattached, and refunded Payments on Manager Order detail and Revision surfaces.
