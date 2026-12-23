@@ -33,4 +33,6 @@ Use semantic or conventional commit types that match the change:
 - `test`: test-only change
 - `refactor`: behavior-preserving code restructuring
 
+For each commit (except `docs`), record the exact ticket that commit relates to (e.g. `feat(s01-t01): message of the commit` or `test(s01-t02): message of the commit`). For `docs` commits, record the step (`domain-model`, `system-a` (for system-architecture), `system-d` (for system-design), `p-spec` (for project-specifications), `s-ticket` (for spec to ticket), `implement`, `fix-bug`) (e.g. `docs(model-domain): message of the commit`).
+
 Keep the subject under about 72 characters when practical, imperative, and specific.

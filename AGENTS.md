@@ -79,3 +79,4 @@ Never simplify away trust-boundary input validation, data-loss error handling, s
 ## 4. Decisions
 
 1. Test driven development in this framework, uses only `typescript` as the coding language and it uses `Vitest` as the testing framework for TDD.
+2. At the end of the project, there must be exactly one markdown file in the [`/dev/progress-tracker/](/dev/progress-tracker/) folder for each project's ticket, so for each ticket done, do not generate more that one markdown in the `progress-tracker`.
