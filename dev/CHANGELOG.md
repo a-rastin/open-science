@@ -8,6 +8,19 @@ name: CHANGELOG.md
 
 ### Added
 
+- Confirmed-scoped revision deadline marking: `Operations.handleJob` handles
+  `revision.deadline_due` jobs through `Revisions.markDeadlineMissed`, persisting
+  `deadline_missed_at` at the execution Clock time only when the Revision Request is still
+  Confirmed, unmarked, and at or after its four-day turnaround deadline, with no status, Order,
+  Payment, or outbound message changes and no automatic rejection, cancellation, refund, or
+  notice, and with Fulfilled, Withdrawn, or Submitted requests receiving no marker.
+- Revision deadline retry handling that retries transient marking failures with one-minute backoff
+  up to five attempts, leaves the marker unset on exhaustion, and re-evaluates the Confirmed guard
+  at execution time so a request fulfilled before a retry gets no missed marker.
+- Revisions queue and Order detail overdue visibility for Confirmed Revision Requests through
+  `isRevisionOverdue`, showing `مهلت بازنگری گذشته` when the Clock is strictly past
+  `turnaround_deadline_at` or when `deadline_missed_at` is persisted, keeping the exact deadline
+  instant not overdue and showing overdue Revisions for Manager judgment.
 - Revision fulfilment multipart `package` upload on an In Revision Order through the existing
   Manager Order detail form and `POST /manager/orders/:orderId/deliverable` route, reusing the
   same validation, 50 MB limit, serialized temporary streaming, Telegram relay, cleanup, and
