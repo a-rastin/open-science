@@ -1,0 +1,18 @@
+---
+name: ticket-01
+---
+
+# 01: Payment read model, anomaly visibility, and Manager Payment surfaces
+
+What to build: Payments exposes every recorded Payment with Order reference, optional Revision Request reference (set only for `revision_fee`), purpose, positive whole-Star amount, Telegram user id, Telegram and provider payment charge ids, paid time, nullable applied and refunded times, and creation time, plus purpose labels `پیش‌پرداخت`, `تسویه`, and `هزینهٔ بازنگری`. Each Payment is classified as applied (applied time set, no refunded time), unattached/extra (no applied time), or refunded (refunded time set), and unattached or mismatched Payments carry a visible attention flag while remaining unattached with no lifecycle or gate effect. Repository and fake invariants enforce unique Telegram payment charge id, positive amount, Revision Request reference iff purpose is `revision_fee`, at most one applied unrefunded Deposit and one applied unrefunded Final Payment per Order and purpose, at most one applied unrefunded Revision Fee per Revision Request, allowed unapplied/extra Payments, refund markers only on the same Payment row, and no cascading delete of Payment facts. Successful payment observations are idempotent by charge id, record a new charge with an unattached state when the target state no longer accepts the purpose or when amount/currency mismatches while logging the anomaly, and log and ignore a payload matching no invoice. The Manager Order detail page lists every Payment for that Order with purpose label, whole-Star amount in Persian digits, Telegram user id, payment charge id, paid time in Jalali `Asia/Tehran`, applied/unattached/refunded status, and flags for unattached or mismatched Payments. The revisions queue and Order detail show the Revision Fee payment state for each Revision Request so the Manager can tell why confirmation is blocked or allowed; Manager Console renders these facts from Payments without owning money rules. Seeded/fake scenarios for applied Deposit, Final Payment, Revision Fee, state-changed late transfer, amount or currency mismatch, unknown payload, and duplicate charge id produce the expected visible records and no duplicate Payment rows.
+
+**Blocked by:** None (can start immediately)
+
+**Status:** ready-for-agent
+
+- [ ] Payments exposes the full Payment read facts, purpose labels `پیش‌پرداخت`، `تسویه`، `هزینهٔ بازنگری`، and applied/unattached/refunded classification with attention flags for unattached or mismatched Payments.
+- [ ] In-memory repository and tests enforce unique Telegram charge id, positive amount, Revision Request reference iff `revision_fee`, at most one applied unrefunded Payment per Order/purpose and per Revision Request for the fee, allowed unapplied extras, same-row refund markers, and no cascading delete.
+- [ ] Successful-payment handling is idempotent by charge id, records state-changed and amount/currency-mismatched charges unattached with anomaly logging, and logs-and-ignores an unknown invoice payload without creating a Payment.
+- [ ] The Order detail page lists every Order Payment with purpose label, Persian-digit whole-Star amount, Telegram user id, charge id, Jalali paid time, applied/unattached/refunded status, and unattached/mismatch flags.
+- [ ] The revisions queue and Order detail show each Revision Request's Revision Fee payment state so blocked or allowed confirmation is explainable.
+- [ ] Tests with fakes cover read-model classification, purpose labels and Persian/Jalali formatting, invariant enforcement, duplicate charge id, late state-changed and mismatch anomalies, unknown payload handling, and visibility of unattached Payments on Order and revision surfaces.
