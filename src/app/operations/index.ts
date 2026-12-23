@@ -877,6 +877,56 @@ export function createOperations({ uow, gateway, clock, idSource, logger }: Oper
       }
 
       const order = await scope.orders.get(invoice.orderId);
+      if (invoice.purpose === "final_payment") {
+        if (!order || order.state !== "awaiting_final_payment") {
+          logger?.warn({
+            event: "payment_anomaly",
+            reason: "order_not_payable",
+            paymentId: recorded.payment.id,
+            invoiceId: invoice.id,
+            orderId: invoice.orderId,
+          });
+          return;
+        }
+
+        const applied = await scope.payments.findApplied({
+          orderId: order.id,
+          purpose: "final_payment",
+        });
+        if (applied) {
+          logger?.warn({
+            event: "payment_anomaly",
+            reason: "final_payment_already_applied",
+            paymentId: recorded.payment.id,
+            invoiceId: invoice.id,
+            orderId: invoice.orderId,
+          });
+          return;
+        }
+
+        const current = await scope.deliverables.currentVersion(order.id);
+        if (!current) {
+          throw new DomainError("DELIVERABLE_NOT_FOUND", "بستهٔ تحویل یافت نشد.");
+        }
+
+        await scope.payments.markApplied(recorded.payment.id);
+        await scope.orders.recordFinalPayment(order.id);
+        await scope.deliverables.markDelivered(current.id);
+        await scope.scheduler.schedule({
+          kind: "telegram.send_document",
+          dedupeKey: `deliver:${order.id}:${current.version}`,
+          runAt: clock.now(),
+          payload: {
+            orderId: order.id,
+            versionId: current.id,
+            version: current.version,
+            chatId: update.chatId,
+          },
+          ...TELEGRAM_MESSAGE_JOB,
+        });
+        return;
+      }
+
       if (invoice.purpose !== "deposit" || !isCompleteDraft(order)) {
         logger?.warn({
           event: "payment_anomaly",
