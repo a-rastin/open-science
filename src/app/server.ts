@@ -3,6 +3,16 @@ import {
   verifyCsrfToken,
   type ManagerAuthentication,
 } from "../modules/manager-console/index";
+import {
+  DEGREE_LABELS,
+  MAJOR_LABELS,
+  ORDER_STATE_LABELS,
+  isOrderOverdue,
+  type Order,
+  type OrderListFilter,
+  type Orders,
+} from "../modules/ordering/index";
+import type { Payment, Payments } from "../modules/payments/index";
 
 export interface ServerGateway {
   sendMessage(input: { chatId: string; text: string }): Promise<{ messageId: number }>;
@@ -17,6 +27,8 @@ export interface ServerDependencies {
   managerAuth: ManagerAuthentication;
   gateway: ServerGateway;
   clock: ServerClock;
+  orders?: Orders;
+  payments?: Payments;
 }
 
 export interface InjectRequest {
@@ -52,6 +64,28 @@ function escapeHtml(value: string): string {
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;")
     .replace(/'/g, "&#39;");
+}
+
+const PERSIAN_DIGITS = "۰۱۲۳۴۵۶۷۸۹";
+const JALALI_DATE = new Intl.DateTimeFormat("fa-IR-u-ca-persian", {
+  timeZone: "Asia/Tehran",
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+});
+
+const PAYMENT_PURPOSE_LABELS: Record<Payment["purpose"], string> = {
+  deposit: "پیش‌پرداخت",
+  final_payment: "تسویه نهایی",
+  revision_fee: "هزینهٔ بازنگری",
+};
+
+function toPersianDigits(value: number): string {
+  return String(value).replace(/\d/g, (digit) => PERSIAN_DIGITS[Number(digit)]);
+}
+
+function formatJalali(date: Date | null | undefined): string {
+  return date ? JALALI_DATE.format(date) : "—";
 }
 
 function htmlPage(title: string, body: string): string {
@@ -130,7 +164,14 @@ function parseForm(payload: string | undefined): URLSearchParams {
   return new URLSearchParams(payload ?? "");
 }
 
-export function createServer({ config, managerAuth, gateway, clock }: ServerDependencies) {
+export function createServer({
+  config,
+  managerAuth,
+  gateway,
+  clock,
+  orders,
+  payments,
+}: ServerDependencies) {
   const attemptsByIp = new Map<string, number[]>();
 
   function loginPage(flash: string | undefined): InjectResponse {
@@ -200,16 +241,137 @@ export function createServer({ config, managerAuth, gateway, clock }: ServerDepe
     }
   }
 
-  function dashboard(session: { csrfToken: string }): InjectResponse {
+  function dashboard(
+    session: { csrfToken: string },
+    title: string,
+    content: string,
+  ): InjectResponse {
     const csrf = escapeHtml(session.csrfToken);
     return render(
       200,
-      "سفارش‌ها",
-      `<p>به پنل مدیریت خوش آمدید. فهرست سفارش‌ها به‌زودی در این صفحه نمایش داده می‌شود.</p>
+      title,
+      `${content}
 <form method="post" action="/manager/logout">
 <input type="hidden" name="csrf_token" value="${csrf}">
 <button type="submit">خروج</button>
 </form>`,
+    );
+  }
+
+  async function orderPaymentRows(orderId: string): Promise<Payment[]> {
+    return payments ? payments.listForOrder(orderId) : [];
+  }
+
+  function paymentSummary(orderPayments: Payment[]): string {
+    if (orderPayments.length === 0) return "بدون پرداخت";
+    return orderPayments
+      .map(
+        (payment) =>
+          `پرداخت (${PAYMENT_PURPOSE_LABELS[payment.purpose]}): ${toPersianDigits(payment.amountStars)} ستاره`,
+      )
+      .join("، ");
+  }
+
+  async function ordersListPage(
+    session: { csrfToken: string },
+    filter: OrderListFilter | undefined,
+  ): Promise<InjectResponse> {
+    const orderList = orders ? await orders.list(filter) : [];
+    const now = clock.now();
+    const filters: Array<[string, string]> = [
+      ["", "همه"],
+      ["awaiting_acceptance", "در انتظار تأیید مدیر"],
+      ["active", "فعال"],
+      ["delivered", "تحویل‌شده"],
+      ["cancelled", "لغوشده"],
+    ];
+    const nav = filters
+      .map(([value, label]) => {
+        const href = value ? `/manager/orders?filter=${value}` : "/manager/orders";
+        return `<a href="${href}">${label}</a>`;
+      })
+      .join(" ");
+    const items = await Promise.all(
+      orderList.map(async (order) => {
+        const orderPayments = await orderPaymentRows(order.id);
+        const overdue = isOrderOverdue(order, now)
+          ? ' <span class="overdue">مهلت گذشته</span>'
+          : "";
+        return `<li>
+<a href="/manager/orders/${encodeURIComponent(order.id)}">${escapeHtml(order.title ?? "سفارش بدون عنوان")}</a>
+<span>وضعیت: ${ORDER_STATE_LABELS[order.state]}</span>
+<span>مهلت: ${formatJalali(order.deadlineAt)}</span>${overdue}
+<span>${escapeHtml(paymentSummary(orderPayments))}</span>
+</li>`;
+      }),
+    );
+    const listMarkup =
+      items.length > 0 ? `<ul>${items.join("\n")}</ul>` : "<p>سفارشی وجود ندارد.</p>";
+    return dashboard(
+      session,
+      "سفارش‌ها",
+      `<nav>${nav}</nav>
+${listMarkup}`,
+    );
+  }
+
+  async function orderDetailPage(
+    session: { csrfToken: string },
+    order: Order,
+  ): Promise<InjectResponse> {
+    const orderPayments = await orderPaymentRows(order.id);
+    const overdue = isOrderOverdue(order, clock.now())
+      ? '<p class="overdue">مهلت گذشته</p>'
+      : "";
+    const degree =
+      order.degree !== null ? DEGREE_LABELS[order.degree] : "—";
+    const major = order.major !== null ? MAJOR_LABELS[order.major] : "—";
+    const rush =
+      typeof order.rush === "boolean"
+        ? order.rush
+          ? "عجله دارم"
+          : "عادی"
+        : "—";
+    const quote = (value: number | null) =>
+      value !== null ? `${toPersianDigits(value)} ستاره` : "—";
+    const paymentMarkup =
+      orderPayments.length > 0
+        ? `<ul>${orderPayments
+            .map(
+              (payment) => `<li>
+<span>پرداخت ${PAYMENT_PURPOSE_LABELS[payment.purpose]}: ${toPersianDigits(payment.amountStars)} ستاره</span>
+<span>تاریخ پرداخت: ${formatJalali(payment.paidAt)}</span>
+<span>تاریخ اعمال: ${formatJalali(payment.appliedAt)}</span>
+</li>`,
+            )
+            .join("\n")}</ul>`
+        : "<p>پرداختی ثبت نشده است.</p>";
+    return dashboard(
+      session,
+      "جزئیات سفارش",
+      `${overdue}
+<dl>
+<dt>شمارهٔ سفارش</dt><dd>${escapeHtml(order.id)}</dd>
+<dt>شمارهٔ موبایل مشتری</dt><dd>${escapeHtml(order.customerPhone)}</dd>
+<dt>دانشگاه</dt><dd>${escapeHtml(order.university ?? "—")}</dd>
+<dt>مقطع تحصیلی</dt><dd>${escapeHtml(degree)}</dd>
+<dt>رشتهٔ تحصیلی</dt><dd>${escapeHtml(major)}</dd>
+<dt>عنوان</dt><dd>${escapeHtml(order.title ?? "—")}</dd>
+<dt>زمان تحویل</dt><dd>${rush}</dd>
+<dt>وضعیت</dt><dd>${ORDER_STATE_LABELS[order.state]}</dd>
+<dt>مبلغ کل</dt><dd>${quote(order.totalStars)}</dd>
+<dt>پیش‌پرداخت</dt><dd>${quote(order.depositStars)}</dd>
+<dt>تسویه نهایی</dt><dd>${quote(order.finalPaymentStars)}</dd>
+<dt>تاریخ ثبت</dt><dd>${formatJalali(order.createdAt)}</dd>
+<dt>تاریخ پذیرش</dt><dd>${formatJalali(order.acceptedAt)}</dd>
+<dt>تاریخ آماده‌سازی</dt><dd>${formatJalali(order.readyAt)}</dd>
+<dt>مهلت</dt><dd>${formatJalali(order.deadlineAt)}</dd>
+<dt>تاریخ لغو</dt><dd>${formatJalali(order.cancelledAt)}</dd>
+</dl>
+<section>
+<h2>پرداخت‌ها</h2>
+${paymentMarkup}
+</section>`,
     );
   }
 
@@ -276,7 +438,35 @@ export function createServer({ config, managerAuth, gateway, clock }: ServerDepe
         }
 
         if (method === "GET" && pathname === "/manager/orders") {
-          return dashboard(session);
+          const rawFilter = url.searchParams.get("filter");
+          const allowedFilters: readonly string[] = [
+            "awaiting_acceptance",
+            "active",
+            "delivered",
+            "cancelled",
+          ];
+          const filter =
+            rawFilter && allowedFilters.includes(rawFilter)
+              ? (rawFilter as OrderListFilter)
+              : undefined;
+          return ordersListPage(session, filter);
+        }
+
+        if (method === "GET") {
+          const detailMatch = /^\/manager\/orders\/([^/]+)$/.exec(pathname);
+          if (detailMatch) {
+            let orderId: string;
+            try {
+              orderId = decodeURIComponent(detailMatch[1]);
+            } catch {
+              orderId = detailMatch[1];
+            }
+            const order = orders ? await orders.get(orderId) : null;
+            if (!order) {
+              return render(404, "سفارش یافت نشد", "<p>سفارش مورد نظر یافت نشد.</p>");
+            }
+            return orderDetailPage(session, order);
+          }
         }
 
         if (method === "POST" && pathname === "/manager/logout") {

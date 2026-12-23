@@ -93,6 +93,30 @@ export interface DraftPatch {
   rush?: boolean;
 }
 
+export type OrderListFilter =
+  | "awaiting_acceptance"
+  | "active"
+  | "delivered"
+  | "cancelled";
+
+const ACTIVE_ORDER_STATES: readonly OrderState[] = [
+  "draft",
+  "awaiting_acceptance",
+  "in_progress",
+  "awaiting_final_payment",
+];
+
+export function isOrderOverdue(order: Order, now: Date): boolean {
+  if (order.deadlineMissedAt !== null) return true;
+  if (
+    order.state !== "in_progress" &&
+    order.state !== "awaiting_final_payment"
+  ) {
+    return false;
+  }
+  return order.deadlineAt !== null && now.getTime() > order.deadlineAt.getTime();
+}
+
 export interface Orders {
   createDraft(customerPhone: string): Promise<Order>;
   updateDraft(orderId: string, patch: DraftPatch): Promise<Order>;
@@ -100,6 +124,7 @@ export interface Orders {
   recordDepositSettled(orderId: string): Promise<Order>;
   cancel(orderId: string, actor: "customer"): Promise<Order>;
   get(orderId: string): Promise<Order | null>;
+  list(filter?: OrderListFilter): Promise<Order[]>;
   listForCustomer(customerPhone: string): Promise<Order[]>;
   findActiveForCustomer(customerPhone: string): Promise<Order | null>;
 }
@@ -108,6 +133,7 @@ export interface OrdersRepository {
   insert(order: Order): Promise<void>;
   update(order: Order): Promise<void>;
   getById(orderId: string): Promise<Order | null>;
+  listAll(): Promise<Order[]>;
   listByCustomer(customerPhone: string): Promise<Order[]>;
   findActiveByCustomer(customerPhone: string): Promise<Order | null>;
 }
@@ -278,6 +304,20 @@ export function createOrders({ repository, pricing, clock, idSource }: OrdersDep
 
     get(orderId) {
       return repository.getById(orderId);
+    },
+
+    async list(filter) {
+      const orders = await repository.listAll();
+      if (!filter) return orders;
+      const states: readonly OrderState[] =
+        filter === "active"
+          ? ACTIVE_ORDER_STATES
+          : filter === "awaiting_acceptance"
+            ? ["awaiting_acceptance"]
+            : filter === "delivered"
+              ? ["delivered"]
+              : ["cancelled"];
+      return orders.filter((order) => states.includes(order.state));
     },
 
     listForCustomer(customerPhone) {
