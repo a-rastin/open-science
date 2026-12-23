@@ -99,3 +99,31 @@ intentionally.
 **Alternative:** emit cleanup summary and failure events through the injected logger, or
 drop the unused field from the dependency interface. Not implemented; whether it should
 be is unresolved.
+
+## Job scheduler claim works around a fake store's private jobs method
+
+**Id:** 463ea147-cbb6-4c45-b52a-4d823fe02121
+**Type:** workaround
+**Status:** open
+**Evidence:** unknown
+**Source:** `src/modules/scheduling/index.ts` (`createJobScheduler`, `claimNextDueJob`); `tests/tdd/spec-07-ticket-04-harness.ts` (`FakeSchedulerStore.jobs`); commits fb13ac2 and cddec8e
+**Revisit when:** the scheduler store seam selects due jobs deterministically on its own, or the ticket-04 fake store is replaced by one without a runtime-visible `jobs` method
+
+Before delegating to `store.claimNextDueJob`, the production scheduler inspects
+`(store as { jobs?: unknown }).jobs`. When that property is a function, it calls it as
+`jobs()` to get the store's live row array, filters due `pending` rows, temporarily
+rewrites every due row after the first to `runAt = now + 365 days`, calls
+`store.claimNextDueJob`, and restores the original `runAt` values in `finally`. For
+any store without that callable property it delegates directly. The ticket-04
+`FakeSchedulerStore` defines `private jobs()` (runtime-visible in JavaScript), so the
+workaround path runs in those tests and forces claims in the fake's array order rather than
+the normal earliest-`runAt` order.
+
+**Reason:** unknown. No spec, design, ticket, code comment, or commit message explains why
+the scheduler needs to reach into the test fake's private row list or temporarily defer due
+jobs.
+
+**Rejected alternative:** unknown; whether a deterministic claim-order problem or another
+constraint motivated the workaround is not recorded. It also sits uneasily with
+dev/system-design.md §8.2, which places due-job selection in the database store, not in the
+scheduler module.

@@ -80,7 +80,7 @@ name: index
 
 ## S
 
-- [scheduling.md](scheduling.md) — UTC-day cleanup anchoring and next-occurrence chaining before cleanup, plus the unused optional logger seam (open)
+- [scheduling.md](scheduling.md) — UTC-day cleanup anchoring and next-occurrence chaining before cleanup, the unused optional logger seam (open), and a claimNextDueJob workaround that inspects a fake store's private jobs method (open)
 
 ## T
 
