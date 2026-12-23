@@ -28,6 +28,8 @@ name: index
 
 ## B
 
+- [backups.md](backups.md) — temporary-file dump publishing with separately copied secrets, and mtime-based freshness and retention
+
 ## C
 
 - [configuration.md](configuration.md) — required `LOG_LEVEL` versus spec-07 user story 3's promised default (open conflict)
