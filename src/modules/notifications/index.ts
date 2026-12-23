@@ -21,6 +21,7 @@ export interface OutgoingMessage extends MessageContent {
 
 export const READY_NOTICE_TEXT = "پروپوزال شما آماده است!";
 export const FINAL_PAYMENT_LABEL = "پرداخت تسویه";
+export const REVISION_FEE_PAYMENT_LABEL = "پرداخت هزینه بازنگری";
 
 const PERSIAN_DIGITS = "۰۱۲۳۴۵۶۷۸۹";
 
@@ -54,5 +55,19 @@ export function finalPaymentMessage(invoice: Invoice): MessageContent {
       `مبلغ: ${toPersianDigits(invoice.amountStars)} ستاره`,
     ].join("\n"),
     replyMarkup: finalPaymentAction(invoice),
+  };
+}
+
+export function revisionFeePaymentMessage(invoice: Invoice): MessageContent {
+  return {
+    text: [
+      "هزینهٔ بازنگری سفارش شما آمادهٔ پرداخت است.",
+      `مبلغ: ${toPersianDigits(invoice.amountStars)} ستاره`,
+    ].join("\n"),
+    replyMarkup: {
+      inline_keyboard: [
+        [{ text: REVISION_FEE_PAYMENT_LABEL, url: invoice.telegramInvoiceLink }],
+      ],
+    },
   };
 }

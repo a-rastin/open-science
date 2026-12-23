@@ -23,8 +23,10 @@ import type {
 } from "../../modules/revisions/index";
 import {
   FINAL_PAYMENT_LABEL,
+  REVISION_FEE_PAYMENT_LABEL,
   finalPaymentMessage,
   readyNotice,
+  revisionFeePaymentMessage,
   toPersianDigits,
   type OutgoingMessage,
   type ReplyMarkup,
@@ -173,6 +175,14 @@ const NO_RELEASED_DELIVERABLE_MESSAGE =
 const REVISION_INTAKE_PROMPT =
   "لطفاً متن درخواست بازنگری خود را بنویسید یا یک فایل docx بفرستید. می‌توانید متن و فایل docx را با هم بفرستید.";
 const REVISION_WITHDRAWN_MESSAGE = "درخواست بازنگری شما پس گرفته شد.";
+const REVISION_FEE_STARS = 100;
+const REVISION_FEE_LABEL = "هزینهٔ بازنگری";
+const REVISION_FEE_ALREADY_PAID_MESSAGE =
+  "هزینهٔ بازنگری این درخواست قبلاً پرداخت و ثبت شده است.";
+const REVISION_FEE_NOT_REQUIRED_MESSAGE =
+  "این درخواست بازنگری رایگان است و نیازی به پرداخت هزینه ندارد.";
+const REVISION_FEE_STALE_MESSAGE =
+  "امکان پرداخت هزینهٔ بازنگری برای این درخواست در وضعیت فعلی وجود ندارد.";
 const REVISION_EDIT_LABEL = "ویرایش درخواست بازنگری";
 const REVISION_WITHDRAW_LABEL = "پس گرفتن درخواست";
 const REVISION_REQUEST_LABEL = "درخواست بازنگری";
@@ -274,6 +284,19 @@ function revisionSavedReply(request: RevisionRequest, updated: boolean): string 
   return `${head} ${revisionFeeStatusText(request)}`;
 }
 
+function revisionFeePayKeyboard(requestId: string): ReplyMarkup {
+  return {
+    inline_keyboard: [
+      [
+        {
+          text: REVISION_FEE_PAYMENT_LABEL,
+          callback_data: `revision:pay:${requestId}`,
+        },
+      ],
+    ],
+  };
+}
+
 function orderActionsKeyboard(
   order: Order,
   hasReleasedDeliverable = false,
@@ -316,6 +339,14 @@ function orderActionsKeyboard(
         },
       ]);
     } else if (activeRevision.status === "submitted") {
+      if (activeRevision.feeRequired) {
+        rows.push([
+          {
+            text: REVISION_FEE_PAYMENT_LABEL,
+            callback_data: `revision:pay:${activeRevision.id}`,
+          },
+        ]);
+      }
       rows.push([
         {
           text: REVISION_EDIT_LABEL,
@@ -505,6 +536,43 @@ export function createOperations({
 
   const TELEGRAM_MESSAGE_JOB = { maxAttempts: 8, backoffMs: 5_000 } as const;
 
+  function ensureRevisionFeeInvoice(
+    scope: OperationsScope,
+    request: RevisionRequest,
+  ): Promise<Invoice> {
+    return ensureInvoice({
+      payments: scope.payments,
+      gateway,
+      idSource,
+      target: {
+        orderId: request.orderId,
+        purpose: "revision_fee",
+        revisionRequestId: request.id,
+      },
+      amountStars: REVISION_FEE_STARS,
+      label: REVISION_FEE_LABEL,
+    });
+  }
+
+  async function scheduleRevisionFeePayment(
+    scope: OperationsScope,
+    chatId: string,
+    invoice: Invoice,
+  ): Promise<OutgoingMessage> {
+    const payload: OutgoingMessage = {
+      chatId,
+      ...revisionFeePaymentMessage(invoice),
+    };
+    await scope.scheduler.schedule({
+      kind: "telegram.send_message",
+      dedupeKey: `invoice:${invoice.id}:send`,
+      runAt: clock.now(),
+      payload,
+      ...TELEGRAM_MESSAGE_JOB,
+    });
+    return payload;
+  }
+
   async function requestDepositPayment(chatId: string) {
     const conversation = await uow.run((scope) => scope.conversations.get(chatId));
     const draftOrderId = conversation?.draftOrderId;
@@ -692,6 +760,36 @@ export function createOperations({
     await send(chatId, REVISION_INTAKE_PROMPT);
   }
 
+  async function payRevisionFee(chatId: string, requestId: string) {
+    const info = await loadOwnedRevision(chatId, requestId);
+    if (!info) return;
+    const result = await uow.run(async (scope) => {
+      const request = await scope.revisions?.get(requestId);
+      if (!request || request.status !== "submitted") {
+        return { reply: REVISION_FEE_STALE_MESSAGE };
+      }
+      if (!request.feeRequired) {
+        return { reply: REVISION_FEE_NOT_REQUIRED_MESSAGE };
+      }
+      const applied = await scope.payments.findApplied({
+        orderId: request.orderId,
+        purpose: "revision_fee",
+        revisionRequestId: request.id,
+      });
+      if (applied) {
+        return { reply: REVISION_FEE_ALREADY_PAID_MESSAGE };
+      }
+      const invoice = await ensureRevisionFeeInvoice(scope, request);
+      const message = await scheduleRevisionFeePayment(scope, chatId, invoice);
+      return { message, reply: null };
+    });
+    if (result.reply) {
+      await send(chatId, result.reply);
+      return;
+    }
+    if (result.message) await attemptMessage(result.message);
+  }
+
   async function withdrawRevisionRequest(chatId: string, requestId: string) {
     const info = await loadOwnedRevision(chatId, requestId);
     if (!info) return;
@@ -777,9 +875,23 @@ export function createOperations({
             backoffMs: 5_000,
           });
         }
-        return { request, updated };
+        let paymentMessage: OutgoingMessage | null = null;
+        if (!updated && request.feeRequired) {
+          const invoice = await ensureRevisionFeeInvoice(scope, request);
+          paymentMessage = await scheduleRevisionFeePayment(scope, chatId, invoice);
+        }
+        return { request, updated, paymentMessage };
       });
-      await send(chatId, revisionSavedReply(result.request, result.updated));
+      if (result.paymentMessage) await attemptMessage(result.paymentMessage);
+      const replyMarkup =
+        result.request.status === "submitted" && result.request.feeRequired
+          ? revisionFeePayKeyboard(result.request.id)
+          : undefined;
+      await send(
+        chatId,
+        revisionSavedReply(result.request, result.updated),
+        replyMarkup,
+      );
     } catch (error) {
       if (
         error instanceof Error &&
@@ -1128,6 +1240,8 @@ export function createOperations({
         await editRevisionRequest(chatId, requestId);
       } else if (action === "withdraw") {
         await withdrawRevisionRequest(chatId, requestId);
+      } else if (action === "pay") {
+        await payRevisionFee(chatId, requestId);
       }
       return;
     }
