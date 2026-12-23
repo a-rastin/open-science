@@ -34,6 +34,8 @@ name: index
 
 ## D
 
+- [deliverables.md](deliverables.md) — central-directory zip validation, process-wide upload serialization, relay-before-transaction ordering, and computed append-only version numbering
+
 ## E
 
 ## F
@@ -53,7 +55,7 @@ name: index
 ## M
 
 - [manager-auth.md](manager-auth.md) — challenge persistence before link delivery, in-memory forwarded-IP rate limiting, logout flash cookie, and single-session logout
-- [manager-dashboard.md](manager-dashboard.md) — optional Orders, Payments, and Operations (accept and cancel) server dependencies for earlier ticket harnesses
+- [manager-dashboard.md](manager-dashboard.md) — optional Orders, Payments, Deliverables, and Operations (accept, cancel, and upload) server dependencies for earlier ticket harnesses
 
 ## N
 
