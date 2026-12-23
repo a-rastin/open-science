@@ -149,6 +149,7 @@ const CURRENCY_MESSAGE = "واحد پرداخت این صورت‌حساب ست�
 const AMOUNT_MESSAGE = "مبلغ پرداخت با صورت‌حساب مطابقت ندارد.";
 const NOT_PAYABLE_MESSAGE = "این سفارش در وضعیت قابل پرداخت نیست.";
 const ALREADY_PAID_MESSAGE = "پیش‌پرداخت این سفارش قبلاً پرداخت شده است.";
+const FINAL_PAYMENT_ALREADY_PAID_MESSAGE = "تسویه این سفارش قبلاً پرداخت شده است.";
 
 function isDomainError(error: unknown, code: string): boolean {
   return error instanceof Error && (error as { code?: string }).code === code;
@@ -797,8 +798,22 @@ export function createOperations({ uow, gateway, clock, idSource, logger }: Oper
     const customer = await uow.run((scope) =>
       scope.customers.resolveByTelegramUser(update.userId),
     );
+    let chatCustomer: { phone: string } | null = null;
+    try {
+      chatCustomer = await uow.run((scope) =>
+        scope.customers.requireByChat(update.chatId),
+      );
+    } catch (error) {
+      if (!isDomainError(error, "CUSTOMER_UNVERIFIED")) throw error;
+    }
     const order = await uow.run((scope) => scope.orders.get(invoice.orderId));
-    if (!customer || !order || order.customerPhone !== customer.phone) {
+    if (
+      !customer ||
+      !chatCustomer ||
+      !order ||
+      order.customerPhone !== customer.phone ||
+      order.customerPhone !== chatCustomer.phone
+    ) {
       return reject(INVOICE_OWNER_MESSAGE);
     }
     if (update.currency !== "XTR") return reject(CURRENCY_MESSAGE);
@@ -813,7 +828,13 @@ export function createOperations({ uow, gateway, clock, idSource, logger }: Oper
     const applied = await uow.run((scope) =>
       scope.payments.findApplied({ orderId: order.id, purpose: invoice.purpose }),
     );
-    if (applied) return reject(ALREADY_PAID_MESSAGE);
+    if (applied) {
+      return reject(
+        invoice.purpose === "final_payment"
+          ? FINAL_PAYMENT_ALREADY_PAID_MESSAGE
+          : ALREADY_PAID_MESSAGE,
+      );
+    }
 
     return gateway.answerPreCheckoutQuery({ preCheckoutQueryId, ok: true });
   }

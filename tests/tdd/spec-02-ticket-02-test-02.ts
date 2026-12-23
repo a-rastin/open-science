@@ -437,6 +437,7 @@ function preCheckoutUpdate(
   return {
     updateId: world.updateId,
     kind: "pre_checkout_query",
+    chatId: CHAT,
     preCheckoutQueryId: `pcq-${world.updateId}`,
     userId: USER_ID,
     currency: "XTR",
