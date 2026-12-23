@@ -6,8 +6,20 @@ export interface LoginChallenge {
   usedAt: Date | null;
 }
 
+export interface ManagerSession {
+  id: string;
+  tokenHash: string;
+  csrfToken: string;
+  createdAt: Date;
+  expiresAt: Date;
+}
+
 export interface ManagerAuthRepository {
   insertChallenge(challenge: LoginChallenge): Promise<void>;
+  consumeChallenge(tokenHash: string, now: Date): Promise<LoginChallenge | null>;
+  insertSession(session: ManagerSession): Promise<void>;
+  findSessionByTokenHash(tokenHash: string): Promise<ManagerSession | null>;
+  deleteSessionByTokenHash(tokenHash: string): Promise<void>;
 }
 
 export interface ManagerAuthClock {
@@ -33,6 +45,31 @@ export interface ManagerAuthenticationDependencies {
 
 export interface ManagerAuthentication {
   createChallenge(): Promise<{ rawToken: string; expiresAt: Date }>;
+  verifyChallenge(
+    rawToken: string,
+  ): Promise<{ rawSessionToken: string; csrfToken: string; expiresAt: Date }>;
+  authenticate(rawSessionToken: string): Promise<ManagerSession | null>;
+  logout(rawSessionToken: string): Promise<void>;
+}
+
+export class ManagerAuthError extends Error {
+  readonly code: string;
+
+  constructor(code: string, message: string) {
+    super(message);
+    this.name = "ManagerAuthError";
+    this.code = code;
+  }
+}
+
+export function verifyCsrfToken(expected: string, submitted: string | undefined): boolean {
+  if (!expected || typeof submitted !== "string") return false;
+  const length = Math.max(expected.length, submitted.length);
+  let mismatch = expected.length ^ submitted.length;
+  for (let index = 0; index < length; index += 1) {
+    mismatch |= (expected.charCodeAt(index) || 0) ^ (submitted.charCodeAt(index) || 0);
+  }
+  return mismatch === 0;
 }
 
 async function sha256Hex(value: string): Promise<string> {
@@ -43,12 +80,25 @@ async function sha256Hex(value: string): Promise<string> {
   return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
+function randomToken(): string {
+  const bytes = new Uint8Array(32);
+  globalThis.crypto.getRandomValues(bytes);
+  let binary = "";
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  return globalThis
+    .btoa(binary)
+    .replace(/\+/g, "-")
+    .replace(/\//g, "_")
+    .replace(/=+$/, "");
+}
+
 export function createManagerAuthentication({
   repository,
   clock,
   idSource,
   oneTimeCodeSource,
   loginChallengeTtlSeconds,
+  sessionTtlSeconds,
 }: ManagerAuthenticationDependencies): ManagerAuthentication {
   return {
     async createChallenge() {
@@ -63,6 +113,39 @@ export function createManagerAuthentication({
         usedAt: null,
       });
       return { rawToken, expiresAt };
+    },
+
+    async verifyChallenge(rawToken) {
+      const now = clock.now();
+      const challenge = await repository.consumeChallenge(await sha256Hex(rawToken), now);
+      if (!challenge) {
+        throw new ManagerAuthError("AUTH_INVALID", "لینک ورود نامعتبر یا منقضی شده است.");
+      }
+
+      const rawSessionToken = randomToken();
+      const csrfToken = randomToken();
+      const expiresAt = new Date(now.getTime() + sessionTtlSeconds * 1000);
+      await repository.insertSession({
+        id: idSource.next(),
+        tokenHash: await sha256Hex(rawSessionToken),
+        csrfToken,
+        createdAt: now,
+        expiresAt,
+      });
+      return { rawSessionToken, csrfToken, expiresAt };
+    },
+
+    async authenticate(rawSessionToken) {
+      const session = await repository.findSessionByTokenHash(
+        await sha256Hex(rawSessionToken),
+      );
+      if (!session) return null;
+      if (clock.now().getTime() >= session.expiresAt.getTime()) return null;
+      return session;
+    },
+
+    async logout(rawSessionToken) {
+      await repository.deleteSessionByTokenHash(await sha256Hex(rawSessionToken));
     },
   };
 }
