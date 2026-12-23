@@ -30,3 +30,11 @@ name: CHANGELOG.md
 - Pre-checkout answer validating invoice existence, Customer ownership, `XTR` currency, matching
   amount, complete Draft state, and no applied unrefunded Deposit, rejecting each violation with
   `ok=false` and a Persian reason while changing no Order, Payment, or invoice state.
+- Idempotent Deposit settlement on `successful_payment`: a matching complete Draft records and
+  applies the Payment, advances the Order to Awaiting Acceptance, and enqueues the Customer
+  confirmation in one transaction; a repeated charge id returns the existing Payment as a no-op,
+  and any failure rolls back all three changes.
+- Unsettleable successful payments (amount or currency mismatch, non-payable Order, or an already
+  applied unrefunded Deposit) are recorded unattached for the Order and purpose, logged as an
+  anomaly, and leave the Order unchanged; a payload matching no invoice is logged and ignored, and
+  applied unrefunded Payments stay unique per Order and purpose while extra Payments are allowed.
