@@ -30,6 +30,7 @@ name: index
 
 ## C
 
+- [configuration.md](configuration.md) — required `LOG_LEVEL` versus spec-07 user story 3's promised default (open conflict)
 - [conversation.md](conversation.md) — resume from Order fields, menu interception during intake, atomic conversation clear on cancellation, and Manager Draft-reference lookup
 
 ## D
