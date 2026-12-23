@@ -51,3 +51,11 @@ name: CHANGELOG.md
 - Menu handling that intercepts `/start`, `فروشگاه`, and `سفارش‌های من` before intake, keeping
   the main menu available mid-intake without storing labels as answers and showing the menu on
   `/start` without deleting a Draft.
+- Title editing from Order detail with `ویرایش عنوان` while the Order is Draft or Awaiting
+  Acceptance, validating a non-empty Title of at most 500 characters through `Orders.updateTitle`,
+  saving the change, rejecting invalid input with `INVALID_INPUT`, and hiding the action and
+  rejecting stale saves with `TITLE_LOCKED` once the Order is locked.
+- Deposit payment resend from Order detail with `پرداخت پیش‌پرداخت` for a complete Draft, reusing
+  the stored Deposit invoice link or creating the invoice once if missing, and rejecting an
+  incomplete Draft with `ORDER_INCOMPLETE` and a Persian reason; stale action callbacks reply with
+  a Persian explanation and change no Order, Payment, invoice, or conversation state.
