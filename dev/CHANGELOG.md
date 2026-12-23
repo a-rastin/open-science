@@ -8,6 +8,18 @@ name: CHANGELOG.md
 
 ### Added
 
+- Manager Orders list at `GET /manager/orders` that requires a valid session, shows each Order's
+  Persian state label, Jalali Deadline in `Asia/Tehran` with Persian digits, overdue marker, and
+  Payment summary from `Payments`, and offers awaiting-acceptance, active, delivered, and
+  cancelled filters plus links to Order detail.
+- Manager Order detail page at `GET /manager/orders/:orderId` showing Customer phone, University,
+  Degree and Major Persian labels, Title, Rush choice, quote total, Deposit, and Final Payment in
+  Persian digits, state, dates, Deadline, and Deposit Payment facts, with a Persian not-found page
+  for unknown Order ids; Customer-provided values are HTML escaped and the dashboard reads only
+  through the Orders and Payments interfaces.
+- `Orders.list` filtering with the added `OrdersRepository.listAll` seam and `isOrderOverdue`,
+  which marks In Progress and Awaiting Final Payment Orders overdue when the Clock passes their
+  Deadline and honors a recorded missed-Deadline marker regardless of state.
 - Login link verification at `GET /manager/login/verify?token=...` that atomically consumes an
   unexpired unused challenge, rejects unknown, expired, or replayed tokens with a Persian
   `AUTH_INVALID` error and no cookie or session, and on success creates a session storing only the
