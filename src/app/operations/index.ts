@@ -9,22 +9,23 @@ import {
   type Order,
   type Orders,
 } from "../../modules/ordering/index";
-import type { Invoice, Payments } from "../../modules/payments/index";
+import { ensureInvoice, type Invoice, type Payments } from "../../modules/payments/index";
 import type {
   DeliverableVersion,
   Deliverables,
   TelegramFileRef,
 } from "../../modules/deliverables/index";
+import {
+  FINAL_PAYMENT_LABEL,
+  finalPaymentMessage,
+  readyNotice,
+  toPersianDigits,
+  type OutgoingMessage,
+  type ReplyMarkup,
+  type TelegramButton,
+} from "../../modules/notifications/index";
 
-export interface TelegramButton {
-  text: string;
-  callback_data?: string;
-  url?: string;
-}
-
-export interface ReplyMarkup {
-  inline_keyboard: TelegramButton[][];
-}
+export type { ReplyMarkup, TelegramButton } from "../../modules/notifications/index";
 
 export interface TelegramUpdate {
   updateId: number;
@@ -68,6 +69,7 @@ export interface OperationsScope {
   customers: {
     requireByChat(chatId: string): Promise<{ phone: string }>;
     resolveByTelegramUser(telegramUserId: string): Promise<{ phone: string } | null>;
+    findChatByPhone?(phone: string): Promise<string | null>;
   };
   conversations: {
     get(chatId: string): Promise<Conversation | null>;
@@ -147,12 +149,6 @@ const CURRENCY_MESSAGE = "واحد پرداخت این صورت‌حساب ست�
 const AMOUNT_MESSAGE = "مبلغ پرداخت با صورت‌حساب مطابقت ندارد.";
 const NOT_PAYABLE_MESSAGE = "این سفارش در وضعیت قابل پرداخت نیست.";
 const ALREADY_PAID_MESSAGE = "پیش‌پرداخت این سفارش قبلاً پرداخت شده است.";
-
-const PERSIAN_DIGITS = "۰۱۲۳۴۵۶۷۸۹";
-
-function toPersianDigits(value: number): string {
-  return String(value).replace(/\d/g, (digit) => PERSIAN_DIGITS[Number(digit)]);
-}
 
 function isDomainError(error: unknown, code: string): boolean {
   return error instanceof Error && (error as { code?: string }).code === code;
@@ -242,6 +238,14 @@ function orderActionsKeyboard(order: Order): ReplyMarkup | undefined {
   }
   if (order.state === "draft") {
     rows.push([{ text: "پرداخت پیش‌پرداخت", callback_data: `order:deposit:${order.id}` }]);
+  }
+  if (order.state === "awaiting_final_payment") {
+    rows.push([
+      {
+        text: FINAL_PAYMENT_LABEL,
+        callback_data: `order:final:${order.id}`,
+      },
+    ]);
   }
   return rows.length > 0 ? { inline_keyboard: rows } : undefined;
 }
@@ -371,29 +375,45 @@ export function createOperations({ uow, gateway, clock, idSource, logger }: Oper
     await askTitle(chatId, draftOrderId);
   }
 
-  async function ensureDepositInvoice(order: Order & { depositStars: number }): Promise<Invoice> {
-    const target = { orderId: order.id, purpose: "deposit" } as const;
-    const existing = await uow.run((scope) => scope.payments.getInvoiceForTarget(target));
-    if (existing) return existing;
-
-    const id = idSource.next();
-    const payload = `os:invoice:${id}`;
-    const link = await gateway.createInvoiceLink({
-      currency: "XTR",
-      prices: [{ label: "پیش‌پرداخت نگارش پروپوزال", amount: order.depositStars }],
-      payload,
+  function ensureFinalPaymentInvoice(
+    scope: OperationsScope,
+    order: Order & { finalPaymentStars: number },
+  ): Promise<Invoice> {
+    return ensureInvoice({
+      payments: scope.payments,
+      gateway,
+      idSource,
+      target: { orderId: order.id, purpose: "final_payment" },
+      amountStars: order.finalPaymentStars,
+      label: "تسویه نهایی نگارش پروپوزال",
     });
+  }
 
+  async function ensureDepositInvoice(order: Order & { depositStars: number }): Promise<Invoice> {
     return uow.run((scope) =>
-      scope.payments.createInvoice({
-        id,
-        target,
+      ensureInvoice({
+        payments: scope.payments,
+        gateway,
+        idSource,
+        target: { orderId: order.id, purpose: "deposit" },
         amountStars: order.depositStars,
-        link,
-        payload,
+        label: "پیش‌پرداخت نگارش پروپوزال",
       }),
     );
   }
+
+  async function attemptMessage(payload: OutgoingMessage) {
+    try {
+      await gateway.sendMessage(payload);
+    } catch (error) {
+      logger?.warn({
+        event: "notification_immediate_failed",
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+
+  const TELEGRAM_MESSAGE_JOB = { maxAttempts: 8, backoffMs: 5_000 } as const;
 
   async function requestDepositPayment(chatId: string) {
     const conversation = await uow.run((scope) => scope.conversations.get(chatId));
@@ -550,11 +570,34 @@ export function createOperations({ uow, gateway, clock, idSource, logger }: Oper
     orderId: string,
     ref: TelegramFileRef,
   ): Promise<{ version: DeliverableVersion; order: Order }> {
-    return uow.run(async (scope) => {
+    const result = await uow.run(async (scope) => {
       const version = await scope.deliverables.registerVersion({ orderId, ref });
       const order = await scope.orders.attachReadyDeliverable(orderId);
-      return { version, order };
+      if (order.finalPaymentStars === null) {
+        throw new DomainError("ORDER_INCOMPLETE", ORDER_INCOMPLETE_MESSAGE);
+      }
+      const invoice = await ensureFinalPaymentInvoice(
+        scope,
+        order as Order & { finalPaymentStars: number },
+      );
+      const chatId = scope.customers.findChatByPhone
+        ? await scope.customers.findChatByPhone(order.customerPhone)
+        : null;
+      let message: OutgoingMessage | null = null;
+      if (chatId !== null) {
+        message = { chatId, ...readyNotice(invoice) };
+        await scope.scheduler.schedule({
+          kind: "telegram.send_message",
+          dedupeKey: `order:${order.id}:ready`,
+          runAt: clock.now(),
+          payload: message,
+          ...TELEGRAM_MESSAGE_JOB,
+        });
+      }
+      return { version, order, message };
     });
+    if (result.message) await attemptMessage(result.message);
+    return { version: result.version, order: result.order };
   }
 
   async function editTitle(chatId: string, orderId: string) {
@@ -608,6 +651,36 @@ export function createOperations({ uow, gateway, clock, idSource, logger }: Oper
     await send(chatId, "پیش‌پرداخت سفارش شما آمادهٔ پرداخت است.", {
       inline_keyboard: [[{ text: "پرداخت پیش‌پرداخت", url: invoice.telegramInvoiceLink }]],
     });
+  }
+
+  async function resendFinalPayment(chatId: string, orderId: string) {
+    const owned = await loadOwnedOrder(chatId, orderId);
+    if (!owned) return;
+    if (owned.order.state !== "awaiting_final_payment") {
+      await send(chatId, STALE_CALLBACK_MESSAGE);
+      return;
+    }
+    if (owned.order.finalPaymentStars === null) {
+      await send(chatId, ORDER_INCOMPLETE_MESSAGE);
+      return;
+    }
+
+    const message = await uow.run(async (scope) => {
+      const invoice = await ensureFinalPaymentInvoice(
+        scope,
+        owned.order as Order & { finalPaymentStars: number },
+      );
+      const payload: OutgoingMessage = { chatId, ...finalPaymentMessage(invoice) };
+      await scope.scheduler.schedule({
+        kind: "telegram.send_message",
+        dedupeKey: `invoice:${invoice.id}:send`,
+        runAt: clock.now(),
+        payload,
+        ...TELEGRAM_MESSAGE_JOB,
+      });
+      return payload;
+    });
+    await attemptMessage(message);
   }
 
   async function handleMessage(update: TelegramUpdate) {
@@ -683,6 +756,8 @@ export function createOperations({ uow, gateway, clock, idSource, logger }: Oper
         await editTitle(chatId, orderId);
       } else if (action === "deposit") {
         await resendDepositPayment(chatId, orderId);
+      } else if (action === "final") {
+        await resendFinalPayment(chatId, orderId);
       }
       return;
     }
@@ -821,6 +896,13 @@ export function createOperations({ uow, gateway, clock, idSource, logger }: Oper
     });
   }
 
+  async function handleJob(job: { kind: string; payload: unknown }) {
+    if (job.kind !== "telegram.send_message") {
+      throw new Error(`Unsupported job kind: ${job.kind}`);
+    }
+    await gateway.sendMessage(job.payload as OutgoingMessage);
+  }
+
   return {
     handleUpdate(update: TelegramUpdate) {
       if (update.kind === "pre_checkout_query") return handlePreCheckout(update);
@@ -832,5 +914,6 @@ export function createOperations({ uow, gateway, clock, idSource, logger }: Oper
     uploadDeliverable,
     cancelOrder,
     handleDeadlineDue,
+    handleJob,
   };
 }

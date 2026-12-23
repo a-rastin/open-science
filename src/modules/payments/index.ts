@@ -80,6 +80,47 @@ export interface PaymentsDependencies {
   clock: { now(): Date };
 }
 
+export interface InvoiceLinkGateway {
+  createInvoiceLink(input: {
+    currency: string;
+    prices: Array<{ label: string; amount: number }>;
+    payload: string;
+  }): Promise<string>;
+}
+
+export const INVOICE_CURRENCY = "XTR";
+
+export function invoicePayload(invoiceId: string): string {
+  return `os:invoice:${invoiceId}`;
+}
+
+export async function ensureInvoice(input: {
+  payments: Payments;
+  gateway: InvoiceLinkGateway;
+  idSource: { next(): string };
+  target: InvoiceTarget;
+  amountStars: number;
+  label: string;
+}): Promise<Invoice> {
+  const existing = await input.payments.getInvoiceForTarget(input.target);
+  if (existing) return existing;
+
+  const id = input.idSource.next();
+  const payload = invoicePayload(id);
+  const link = await input.gateway.createInvoiceLink({
+    currency: INVOICE_CURRENCY,
+    prices: [{ label: input.label, amount: input.amountStars }],
+    payload,
+  });
+  return input.payments.createInvoice({
+    id,
+    target: input.target,
+    amountStars: input.amountStars,
+    link,
+    payload,
+  });
+}
+
 export function createPayments({ repository, clock }: PaymentsDependencies): Payments {
   return {
     async createInvoice({ id, target, amountStars, link, payload }) {
