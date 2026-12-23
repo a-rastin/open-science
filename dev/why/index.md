@@ -35,6 +35,7 @@ name: index
 
 ## D
 
+- [deployment.md](deployment.md) — CommonJS dist build with package marker and migration path fallback, login-page health checks without a public route, internal-only app/db network with Caddy as sole public edge, ephemeral app temp with PostgreSQL/Caddy durable volumes, and PostgreSQL credentials duplicated between DATABASE_URL and POSTGRES_*
 - [deliverables.md](deliverables.md) — central-directory zip validation, process-wide upload serialization, relay-before-transaction ordering, computed append-only version numbering, stored-reference delivery with release re-check, highest-released file resend, side-effect-free replacement upload branching before readiness, and optional `listVersions` scope compatibility
 
 ## E
