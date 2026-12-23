@@ -8,6 +8,25 @@ name: CHANGELOG.md
 
 ### Added
 
+- Manager package upload at `POST /manager/orders/:orderId/deliverable` from the In Progress Order
+  detail page's multipart `package` form, requiring the Manager session and CSRF token,
+  streaming to a unique random file under `TEMP_DIR` with a 50 MB cap, serializing one upload
+  per process, cleaning stale temporary files at startup and every request's bytes on success or
+  failure, and rejecting oversize uploads with `PACKAGE_TOO_LARGE` and Persian copy.
+- Deliverables module with central-directory-only `proposal.zip` validation requiring exact root
+  `proposal.pdf`, `proposal.docx`, `slides.pdf`, and `slides.html` entries while ignoring extra
+  entries, rejecting unreadable/encrypted/wrong-shape archives with `PACKAGE_INVALID` and Persian
+  messages, and relaying valid files through Telegram `sendDocument` to
+  `TELEGRAM_DELIVERY_CHAT_ID` with recorded chat, message, file, unique file, name, size, and
+  upload metadata and no durable raw bytes on the VPS.
+- Append-only per-Order Deliverable versions starting at 1 with unique Order/version and unique
+  Revision Request association when present, `deliveredAt` left null on upload, and latest
+  version and first delivered time queries.
+- Guarded `Orders.attachReadyDeliverable`, `Operations.uploadDeliverable`, and the upload form
+  route that register version 1 and move the Order In Progress → Awaiting Final Payment with
+  `readyAt` in one transaction, reject illegal states with `INVALID_STATE_TRANSITION` and no
+  version, and respond with a 303 redirect and Persian flash on success or re-rendered Persian
+  errors with no state change on failure.
 - `order.deadline_due` scheduling with `maxAttempts: 5` and `backoffMs: 60_000` carried on the job alongside the `order:<orderId>:deadline` dedupe key and `{ orderId }` payload, so repeated acceptance cannot create duplicate Deadline jobs and failed runs retry with one-minute backoff up to five attempts.
 - Idempotent `Operations.handleDeadlineDue` and `Orders.markDeadlineMissed` recording `deadlineMissedAt` at the observed Clock time only when the Order is In Progress or Awaiting Final Payment, a Deadline exists, and now is at or after it; future, Delivered, In Revision, Cancelled, and already-marked Orders are no-ops, no state, Payment, refund, job, or Customer notification changes, and concurrent transitions are rejected through `updateIfState`.
 - Manager Orders list and detail overdue visibility through `isOrderOverdue`, showing `مهلت گذشته` just after the Deadline for In Progress and Awaiting Final Payment Orders but not just before or exactly at it, while a persisted missed-Deadline marker stays visible after later lifecycle changes.
