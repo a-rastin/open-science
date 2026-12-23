@@ -611,6 +611,13 @@ ${listMarkup}`,
               const attention = read.needsAttention
                 ? '<span class="payment-attention">نیازمند بررسی</span>'
                 : "";
+              const refundAction =
+                read.refundedAt === null
+                  ? `<form method="post" action="/manager/payments/${encodeURIComponent(payment.id)}/refund">
+<input type="hidden" name="csrf_token" value="${escapeHtml(session.csrfToken)}">
+<button type="submit">بازپرداخت پرداخت</button>
+</form>`
+                  : "";
               return `<li>
 <span>پرداخت ${escapeHtml(read.purposeLabel)}: ${toPersianDigits(read.amountStars)} ستاره</span>
 <span>شناسه کاربر تلگرام: ${escapeHtml(read.telegramUserId)}</span>
@@ -619,6 +626,7 @@ ${listMarkup}`,
 <span>تاریخ اعمال: ${formatJalali(read.appliedAt)}</span>
 <span>تاریخ بازپرداخت: ${formatJalali(read.refundedAt)}</span>
 <span>وضعیت پرداخت: ${PAYMENT_STATUS_LABELS[read.status]}</span>${attention ? `\n${attention}` : ""}
+${refundAction}
 </li>`;
             })
             .join("\n")}</ul>`
@@ -1127,6 +1135,51 @@ ${listMarkup}`,
               }
               return orderDetailPage(session, order, {
                 error: "این سفارش در وضعیت فعلی قابل لغو نیست.",
+              });
+            }
+          }
+        }
+
+        if (method === "POST") {
+          const refundMatch = /^\/manager\/payments\/([^/]+)\/refund$/.exec(pathname);
+          if (refundMatch) {
+            const paymentId = decodePathPart(refundMatch[1]);
+            const submittedCsrf = parseForm(request.payload).get("csrf_token") ?? undefined;
+            if (!verifyCsrfToken(session.csrfToken, submittedCsrf)) {
+              return render(
+                400,
+                "درخواست نامعتبر است",
+                "<p>توکن امنیتی درخواست نامعتبر است. لطفاً صفحه را دوباره بارگذاری کنید.</p>",
+              );
+            }
+            if (!payments) {
+              return render(404, "یافت نشد", "<p>صفحهٔ درخواستی یافت نشد.</p>");
+            }
+            const payment = await payments.getPaymentById(paymentId);
+            if (!payment) {
+              return render(404, "پرداخت یافت نشد", "<p>پرداخت مورد نظر یافت نشد.</p>");
+            }
+            const order = orders ? await orders.get(payment.orderId) : null;
+            if (!order) {
+              return render(404, "سفارش یافت نشد", "<p>سفارش مورد نظر یافت نشد.</p>");
+            }
+            try {
+              await payments.refundPayment(paymentId);
+              const flash = "بازپرداخت پرداخت با موفقیت انجام شد.";
+              return redirect(`/manager/orders/${encodeURIComponent(order.id)}`, {
+                "set-cookie": `${FLASH_COOKIE}=${encodeURIComponent(flash)}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=60`,
+              });
+            } catch (error) {
+              const code = (error as { code?: string })?.code;
+              const message =
+                error instanceof Error
+                  ? error.message
+                  : "بازپرداخت پرداخت در وضعیت فعلی امکان‌پذیر نیست.";
+              const status = code === "PAYMENT_REFUND_FAILED" ? 502 : 409;
+              return orderDetailPage(session, order, {
+                status,
+                errorCode: code,
+                error: message,
               });
             }
           }

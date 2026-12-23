@@ -56,6 +56,13 @@ export interface PaymentsRepository {
   findApplied(target: InvoiceTarget): Promise<Payment | null>;
 }
 
+export interface RefundGateway {
+  refundStarPayment(input: {
+    userId: string;
+    telegramPaymentChargeId: string;
+  }): Promise<unknown>;
+}
+
 export interface Payments {
   createInvoice(input: {
     id: string;
@@ -73,11 +80,38 @@ export interface Payments {
   markApplied(paymentId: string): Promise<void>;
   findApplied(target: InvoiceTarget): Promise<Payment | null>;
   listForOrder(orderId: string): Promise<Payment[]>;
+  getPaymentById(paymentId: string): Promise<Payment | null>;
+  refundPayment(paymentId: string): Promise<Payment>;
 }
 
 export interface PaymentsDependencies {
   repository: PaymentsRepository;
   clock: { now(): Date };
+  gateway?: RefundGateway;
+}
+
+export class PaymentRefundError extends Error {
+  readonly code: string;
+  readonly errorCode?: number;
+  readonly retryable?: boolean;
+  readonly retryAfterSeconds?: number | null;
+
+  constructor(
+    code: string,
+    message: string,
+    options: {
+      errorCode?: number;
+      retryable?: boolean;
+      retryAfterSeconds?: number | null;
+    } = {},
+  ) {
+    super(message);
+    this.name = "PaymentRefundError";
+    this.code = code;
+    this.errorCode = options.errorCode;
+    this.retryable = options.retryable;
+    this.retryAfterSeconds = options.retryAfterSeconds;
+  }
 }
 
 export interface InvoiceLinkGateway {
@@ -150,7 +184,12 @@ export async function ensureInvoice(input: {
   });
 }
 
-export function createPayments({ repository, clock }: PaymentsDependencies): Payments {
+export function createPayments({
+  repository,
+  clock,
+  gateway,
+}: PaymentsDependencies): Payments {
+  const refundLocks = new Set<string>();
   return {
     async createInvoice({ id, target, amountStars, link, payload }) {
       const invoice: Invoice = {
@@ -211,6 +250,80 @@ export function createPayments({ repository, clock }: PaymentsDependencies): Pay
 
     listForOrder(orderId) {
       return repository.listPaymentsByOrder(orderId);
+    },
+
+    getPaymentById(paymentId) {
+      return repository.getPaymentById(paymentId);
+    },
+
+    async refundPayment(paymentId) {
+      if (refundLocks.has(paymentId)) {
+        throw new PaymentRefundError(
+          "PAYMENT_REFUND_IN_PROGRESS",
+          "بازپرداخت این پرداخت در حال انجام است.",
+        );
+      }
+      refundLocks.add(paymentId);
+      try {
+        const payment = await repository.getPaymentById(paymentId);
+        if (!payment) {
+          throw new PaymentRefundError(
+            "PAYMENT_NOT_FOUND",
+            "پرداخت مورد نظر یافت نشد.",
+          );
+        }
+        if (payment.refundedAt !== null) {
+          throw new PaymentRefundError(
+            "PAYMENT_ALREADY_REFUNDED",
+            "این پرداخت قبلاً بازپرداخت شده است.",
+          );
+        }
+        if (!gateway) {
+          throw new PaymentRefundError(
+            "PAYMENT_REFUND_FAILED",
+            "بازپرداخت در تلگرام ناموفق بود. لطفاً دوباره تلاش کنید.",
+          );
+        }
+        try {
+          await gateway.refundStarPayment({
+            userId: payment.telegramUserId,
+            telegramPaymentChargeId: payment.telegramPaymentChargeId,
+          });
+        } catch (error) {
+          const source = error as {
+            errorCode?: unknown;
+            retryable?: unknown;
+            retryAfterSeconds?: unknown;
+          };
+          const options: {
+            errorCode?: number;
+            retryable?: boolean;
+            retryAfterSeconds?: number | null;
+          } = {};
+          if (typeof source?.errorCode === "number") {
+            options.errorCode = source.errorCode;
+          }
+          if (typeof source?.retryable === "boolean") {
+            options.retryable = source.retryable;
+          }
+          if (
+            typeof source?.retryAfterSeconds === "number" ||
+            source?.retryAfterSeconds === null
+          ) {
+            options.retryAfterSeconds = source.retryAfterSeconds as number | null;
+          }
+          throw new PaymentRefundError(
+            "PAYMENT_REFUND_FAILED",
+            "بازپرداخت در تلگرام ناموفق بود. لطفاً دوباره تلاش کنید.",
+            options,
+          );
+        }
+        const refunded = { ...payment, refundedAt: clock.now() };
+        await repository.updatePayment(refunded);
+        return refunded;
+      } finally {
+        refundLocks.delete(paymentId);
+      }
     },
   };
 }
