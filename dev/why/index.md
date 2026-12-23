@@ -30,6 +30,8 @@ name: index
 
 ## C
 
+- [conversation.md](conversation.md) — resume from Order fields, menu interception during intake, and atomic conversation clear on cancellation
+
 ## D
 
 ## E
