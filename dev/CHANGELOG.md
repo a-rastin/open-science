@@ -8,6 +8,29 @@ name: CHANGELOG.md
 
 ### Added
 
+- Manager revisions queue at `GET /manager/revisions` listing Submitted and Confirmed Revision
+  Requests with Order links, text and `.docx` content indicators, fee state, registration time,
+  and Persian-digit turnaround information, plus Revision Request rows on Order detail with text,
+  `.docx` metadata, charge kind, and Persian status labels `ثبت‌شده`, `تأییدشده`,
+  `انجام‌شده`, and `پس‌گرفته‌شده`.
+- Session- and CSRF-protected `POST /manager/revisions/:revisionId/confirm` form with Persian
+  errors, 303 redirect-after-post with a Persian flash, stale-status and missing-request
+  explanations with no side effects, and `REVISION_FEE_UNPAID` rejection when the fee is unpaid.
+- Single-transaction Revision confirmation that re-evaluates free eligibility against the Clock,
+  inclusive Revision Window end, and unspent Free Revision Entitlement; the free path spends the
+  entitlement conditionally, sets `chargeKind` `free`, Confirmed status, confirmation time, and
+  four-day turnaround deadline, moves the Order Delivered → In Revision through guarded
+  `Orders.enterRevision`, and schedules `revision.deadline_due` with dedupe key
+  `revision:<requestId>:deadline`; concurrent confirmations spend and transition only once.
+- Fee-path Revision confirmation that switches late, entitlement-spent, or already fee-required
+  requests to `feeRequired: true`, ensures the Revision Fee invoice and payment message, requires
+  an applied unrefunded Revision Fee Payment, commits fee setup before reporting
+  `REVISION_FEE_UNPAID` with the request Submitted and Order Delivered, and succeeds after payment
+  with `chargeKind` `fee`, Confirmed status, confirmation and turnaround timestamps, Order
+  Delivered → In Revision, and deadline job atomically; refunded fees do not satisfy the gate.
+- In Revision Orders excluded from the Customer's Active Order slot so a new Order can be started
+  while the revision is active, including confirming a Delivered Order into In Revision alongside
+  an existing new Order.
 - Idempotent successful payment observations for `revision_fee` invoices that deduplicate by
   Telegram payment charge id so repeated charges return the existing Payment with no new Payment,
   applied marker, reply, or state change.
