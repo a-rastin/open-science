@@ -53,6 +53,8 @@ name: index
 
 ## L
 
+- [logging.md](logging.md) — hand-written structured logger versus system-design pino, layered key/value/pattern redaction, and optional logger wiring for earlier harnesses
+
 ## M
 
 - [manager-auth.md](manager-auth.md) — challenge persistence before link delivery, in-memory forwarded-IP rate limiting, logout flash cookie, and single-session logout
