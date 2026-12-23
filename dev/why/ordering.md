@@ -175,31 +175,96 @@ terminal.
 method that assumes eligibility. Rejected because every caller would repeat the matrix and a
 stale form or callback could bypass the check before writing.
 
-## Guarded acceptance and cancellation use an optional conditional repository update
+## Guarded acceptance, cancellation, and missed-Deadline writes use an optional conditional repository update
 
 **Id:** af9ef56b-a927-4b10-bf52-9c1ad9bdb4f5
 **Type:** workaround
 **Status:** active
 **Evidence:** inferred
-**Source:** dev/specs/spec-03.md Implementation Decisions ("State guards and persistence") and Testing Decisions; dev/system-design.md §2.2 and §5; commits 1034140, 3682187, and dec6aba; `src/modules/ordering/index.ts` (`OrdersRepository`, `accept`, `cancel`); tests/tdd/spec-03-ticket-04-harness.ts, tests/tdd/spec-03-ticket-05-test-01.ts
+**Source:** dev/specs/spec-03.md Implementation Decisions ("State guards and persistence") and Testing Decisions; dev/system-design.md §2.2 and §5; commits 1034140, 3682187, dec6aba, and 8eb1313; `src/modules/ordering/index.ts` (`OrdersRepository`, `accept`, `cancel`, `markDeadlineMissed`); tests/tdd/spec-03-ticket-04-harness.ts, tests/tdd/spec-03-ticket-05-test-01.ts, tests/tdd/spec-03-ticket-06-harness.ts
 **Revisit when:** earlier fakes implement `updateIfState` or a production repository replaces the repository seam
 
 `OrdersRepository.updateIfState(order, expectedState): Promise<boolean>` is optional.
 `Orders.accept` uses it when present to write only while the stored Order is still
 `awaiting_acceptance`, and throws `INVALID_STATE_TRANSITION` when it returns false.
 `Orders.cancel` uses it similarly to write only while the stored Order is still the state it
-read, throwing `INVALID_STATE_TRANSITION` if the update loses a race. When absent both fall back
-to an unconditional `repository.update(next)`.
+read, throwing `INVALID_STATE_TRANSITION` if the update loses a race. `Orders.markDeadlineMissed`
+uses it with the state it read so a concurrent transition cannot receive a missed-Deadline
+marker, and throws `INVALID_STATE_TRANSITION` if the state changed. When absent all three fall
+back to an unconditional `repository.update(next)`.
 
 **Reason:** the guarded conditional update is what makes concurrent or repeated acceptance
-submissions leave one acceptance, one job, and unchanged timestamps, and concurrent or repeated
-cancellations leave one `cancelledAt` and one transition. Earlier ticket fake repositories
-implement only `insert`, `update`, and reads, so making the method optional let acceptance and
-cancellation be added without rewriting the spec-02 and spec-03 fakes; only the ticket-04 and
-ticket-05 harnesses add the conditional method that emulates
-`UPDATE ... WHERE state = ?`.
+submissions leave one acceptance, one job, and unchanged timestamps, concurrent or repeated
+cancellations leave one `cancelledAt` and one transition, and a concurrent transition blocks a
+missed-Deadline write from landing on the Order's new state. Earlier ticket fake repositories
+implement only `insert`, `update`, and reads, so making the method optional let acceptance,
+cancellation, and missed-Deadline writes be added without rewriting the spec-02 and spec-03
+fakes; the ticket-04 and ticket-05 harnesses add the conditional method, and the ticket-06
+harness extends it to inject write failures, emulating `UPDATE ... WHERE state = ?`.
 
 **Rejected alternative:** make `updateIfState` required and add it to every existing fake
 repository. Rejected because that edits earlier tickets' tests for a later ticket's seam. The
 trade-off is that a repository omitting the method falls back to a plain update, so the
 concurrency guard depends on the repository supplying it.
+
+## Deadline retry policy travels on the scheduled job, not as a scheduler default by kind
+
+**Id:** 41c5530f-de5e-44ca-86c2-7396ca43dfdd
+**Type:** decision
+**Status:** active
+**Evidence:** inferred
+**Source:** dev/specs/spec-03.md user story 34 and Implementation Decisions ("Deadline job and overdue visibility"); dev/system-design.md §8.1 ("Job kinds"); `src/app/operations/index.ts` (`OperationsScope.scheduler.schedule`, `acceptOrder`, `handleDeadlineDue`); tests/tdd/spec-03-ticket-06-harness.ts; tests/tdd/spec-03-ticket-06-test-03.ts
+**Revisit when:** the scheduler adapter owns retry defaults per job kind, or another job kind needs a different backoff field
+
+`Operations.acceptOrder` passes `maxAttempts: 5` and `backoffMs: 60_000` on the
+`order.deadline_due` job in addition to its dedupe key and payload. Both retry fields are
+optional on `OperationsScope.scheduler.schedule`. When `Operations.handleDeadlineDue` throws,
+the scheduler leaves the job pending at `runAt = now + backoffMs` until `maxAttempts` is
+reached, then marks it failed; a successful or no-op run marks it done. The dedupe key keeps a
+repeated schedule from creating another job, and the scheduler applies the retry settings stored
+on the job rather than a handler or a kind switch choosing them.
+
+**Reason:** the scheduler is a generic durable seam shared by message and Deadline jobs with
+different retry policies, so the policy belongs to the job the operation schedules rather than
+to the handler or to a kind-conditional switch inside a scheduler. Carrying the fields on each
+job also lets the Deadline job state the spec's five-attempt, one-minute policy at its call
+site while earlier message jobs leave them unset for the adapter's defaults.
+
+**Rejected alternative:** have the scheduler choose retry policy by `kind` (for example
+`order.deadline_due` implies five attempts and one minute), or require both fields on every
+`schedule` call. Rejected because the scheduler adapter would embed Ordering's policy, and
+requiring the fields would force unrelated message-job producers to choose retry settings they
+do not own.
+
+## A missed Deadline is one Clock-stamped marker with no automatic lifecycle side effects
+
+**Id:** c48c6a79-b723-47ec-915d-e680e2638a32
+**Type:** decision
+**Status:** active
+**Evidence:** inferred
+**Source:** dev/specs/spec-03.md user stories 31–32 and Implementation Decisions ("Deadline job and overdue visibility"); dev/system-design.md §4.1, §7, and §8.3 ("Deadline missed"); `src/modules/ordering/index.ts` (`markDeadlineMissed`); `src/app/operations/index.ts` (`handleDeadlineDue`); tests/tdd/spec-03-ticket-06-test-01.ts, tests/tdd/spec-03-ticket-06-test-02.ts, tests/tdd/spec-03-ticket-06-test-04.ts
+**Revisit when:** a missed Deadline triggers automatic Order transition, refund, or notification, or the missed-marker timestamp policy changes
+
+`Operations.handleDeadlineDue(orderId)` opens one UnitOfWork scope and calls
+`Orders.markDeadlineMissed(orderId)`. The method re-reads the Order and returns without writing
+unless `deadlineMissedAt` is null, the state is In Progress or Awaiting Final Payment,
+`deadlineAt` exists, and the Clock `now` is at or after `deadlineAt`. It stores
+`deadlineMissedAt = now` (the time the run observed the miss) and updates `updatedAt`; it changes
+no Order state, Payment, refund, job, or Telegram message. A re-run returns early because the
+marker is already set, preserving the first recorded time, and stored markers remain visible in
+the dashboard after the Order later leaves the eligible states.
+
+**Reason:** a late or retried Deadline job can run after delivery or cancellation, or before the
+Deadline, so the write is guarded to flag only Orders that are still on the clock; otherwise a
+stale job would permanently mark finished work as missed. Recording the miss as a flag leaves
+the response to the Manager as required: cancellation and refunds are separate facts and refunds
+move money irreversibly, and no Customer or Manager notification is part of version 1's overdue
+handling.
+
+**Rejected alternative:** cancel the Order, refund the Deposit, or send a notice when the
+Deadline is missed, or mark every past-Deadline Order regardless of state. Rejected because
+automatic cancellation/refund/notification is out of scope and would take irreversible action
+without Manager judgment, and unconditional marking would let late jobs alter delivered,
+in-revision, or cancelled Orders. Recording the stored `deadlineAt` instead of the run's Clock
+time, or overwriting the marker on each retry, was also rejected because it conflates the
+agreed due instant with the first observed miss and would make a retry change history.

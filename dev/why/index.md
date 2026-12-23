@@ -59,7 +59,7 @@ name: index
 
 ## O
 
-- [ordering.md](ordering.md) — frozen quotes, the even-total halves rule, Title-lock enforcement on save, actor-state cancellation matrix, stored acceptance Deadlines, atomic Deadline job scheduling, optional conditional repository updates, and overdue marker precedence
+- [ordering.md](ordering.md) — frozen quotes, the even-total halves rule, Title-lock enforcement on save, actor-state cancellation matrix, stored acceptance Deadlines, atomic Deadline job scheduling with job-carried retry policy, missed-marker side-effect boundary, optional conditional repository updates, and overdue marker precedence
 
 ## P
 
