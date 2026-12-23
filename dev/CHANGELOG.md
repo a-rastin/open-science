@@ -8,6 +8,16 @@ name: CHANGELOG.md
 
 ### Added
 
+- Revision Fee pre-checkout validation for `revision_fee` invoices that approves payment only
+  for an existing invoice whose querying Telegram user and chat both belong to the invoice
+  Order's Customer, with exact 100-Star amount and stored invoice amount, `XTR` currency, a
+  Submitted Revision Request with `feeRequired` true, and no applied unrefunded Revision Fee
+  Payment for that request, leaving Order, Revision Request, Payment, invoice, and job state
+  unchanged across repeated queries.
+- Purpose-specific Persian pre-checkout rejections naming the Revision Fee for unknown or missing
+  invoice payloads, wrong owner, wrong amount including non-100-Star stored invoices, wrong
+  currency, non-Submitted request states including Confirmed, Fulfilled, and Withdrawn,
+  `feeRequired` false, and an already applied unrefunded Revision Fee Payment.
 - Revision Fee invoice ensured in the submission transaction for fee-required Submitted Revision
   Requests with 100 Stars, `XTR`, request/Order linkage, a unique `os:invoice:<invoiceId>`
   payload, one `createInvoiceLink` call when missing, reuse of an existing request invoice, and
