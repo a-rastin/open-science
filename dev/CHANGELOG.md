@@ -8,6 +8,17 @@ name: CHANGELOG.md
 
 ### Added
 
+- Idempotent Final Payment settlement on `successful_payment` deduplicating by Telegram payment
+  charge id so repeated observations return the existing Payment with no new Payment, applied
+  marker, version release, or job, and recording new off-pathway payments unattached.
+- Single-transaction Final Payment release that, for a matching `XTR` amount on an Awaiting Final
+  Payment Order with no applied unrefunded Final Payment, marks the Payment applied, calls guarded
+  `Orders.recordFinalPayment` to move to Delivered, marks the latest Deliverable version delivered
+  at the settlement instant, and enqueues `telegram.send_document` with dedupe key
+  `deliver:<orderId>:<version>`, rolling back all state and jobs on failure.
+- Final Payment observations for Orders that no longer accept payment, already applied Final
+  Payments, or amount/currency mismatches recorded unattached with no lifecycle effect and logged
+  as anomalies, while payloads matching no invoice are logged and ignored.
 - Final Payment pre-checkout validation approving only an existing invoice whose querying
   Telegram user and querying chat both belong to the invoice Order's Customer, with exact
   whole-Star amount, `XTR` currency, an Awaiting Final Payment Order, and no applied unrefunded
