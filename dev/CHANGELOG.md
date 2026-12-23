@@ -8,6 +8,28 @@ name: CHANGELOG.md
 
 ### Added
 
+- Revisions module Submitted Revision Request lifecycle: intake accepts free text up to 4096
+  characters, one non-empty `.docx`, or both; rejects empty content and over-limit text with
+  Persian copy suggesting `.docx` and invalid documents with `DOCX_INVALID`; stores Telegram
+  file id, unique file id, file name, size, and update time; submits only on Delivered Orders and
+  enforces one active Submitted or Confirmed request per Order with `REVISION_ACTIVE_EXISTS`;
+  edits Submitted content while keeping at least one part and preserving fee and invoice/payment
+  linkage; withdraws with `withdrawnAt` freeing the slot; and rejects other statuses with
+  `REVISION_NOT_EDITABLE`.
+- Fee eligibility computed at submission as free only at or before `firstDeliveredAt + 30 × 24h`
+  with an unspent Free Revision Entitlement, anchored to the earliest delivered Deliverable time
+  without moving for later versions, treating the exact window end as inside, falling back to
+  fee-required when no first delivered time exists, and never spending the entitlement during
+  submission, editing, or withdrawal.
+- My Orders `درخواست بازنگری` action for Delivered Orders with no active request that sets the
+  `revision_intake` step and prompts for text or `.docx`, replaced by `ویرایش درخواست بازنگری`
+  and `پس گرفتن درخواست` actions while Submitted, with fee status in the bot reply and Order
+  detail, intake messages creating or replacing the Submitted request, and stale intake messages
+  and callbacks answering with Persian copy and no side effects.
+- Durable `telegram.send_document` forward jobs for each received or replaced revision `.docx`
+  to the Manager chat with dedupe key `revision:<requestId>:docx:<fileUniqueId>`, sending the
+  stored Telegram file reference without server-side download, deduping retries per unique file
+  id, forwarding replacement files under a new key, and leaving failures durable and retryable.
 - Replacement upload while Awaiting Final Payment through `Operations.uploadDeliverable`, which
   rejects missing Orders with `ORDER_NOT_FOUND` and stale states outside In Progress and Awaiting
   Final Payment with `INVALID_STATE_TRANSITION` before registering anything, and appends only the
