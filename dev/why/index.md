@@ -73,6 +73,8 @@ name: index
 
 ## R
 
+- [revisions.md](revisions.md) — optional Revisions and Manager-chat wiring for earlier Operations harnesses, payload-carried .docx forward jobs bypassing Deliverable release lookup, and fee-required fallback when no first delivered Deliverable anchors the window
+
 ## S
 
 ## T
