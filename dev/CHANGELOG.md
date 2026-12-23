@@ -8,6 +8,11 @@ name: CHANGELOG.md
 
 ### Added
 
+- Payments read model through `paymentReadModel` and `PAYMENT_PURPOSE_LABELS`, exposing every Payment's Order and optional Revision Request references, purpose label `پیش‌پرداخت`، `تسویه`، or `هزینهٔ بازنگری`, positive whole-Star amount, Telegram user id, Telegram and provider charge ids, paid time, applied and refunded times, creation time, applied/unattached/refunded status, and an attention flag for unattached extras with no lifecycle or gate effect.
+- Shared fake Payments repository invariants enforcing unique Telegram payment charge id, positive whole-Star amount, Revision Request reference iff purpose is `revision_fee`, at most one applied unrefunded Deposit or Final Payment per Order and purpose and one applied unrefunded Revision Fee per Revision Request, allowed unattached extras, same-row refund markers, and preservation of Payment facts after Order cancellation.
+- Manager Order detail Payment list rendering every Order Payment with purpose label, Persian-digit whole-Star amount, Telegram user id, payment charge id, Jalali paid time in `Asia/Tehran`, applied/unattached/refunded Persian status, and a `نیازمند بررسی` attention flag for unattached Payments.
+- Revision Fee payment state `بدون نیاز به پرداخت`، `پرداخت‌شده`، `بازپرداخت‌شده`، or `پرداخت‌نشده` shown for each Revision Request in the Manager revisions queue and Order detail from the Order's Payments read model, explaining blocked or allowed confirmation without Manager Console owning money rules.
+- Ticket tests covering Payment read-model classification, purpose labels and Persian/Jalali formatting, repository invariants, duplicate charge id idempotency, late state-changed and amount/currency mismatch anomalies, unknown payload handling, and visibility of unattached Payments on Order detail and revision surfaces.
 - Confirmed-scoped revision deadline marking: `Operations.handleJob` handles
   `revision.deadline_due` jobs through `Revisions.markDeadlineMissed`, persisting
   `deadline_missed_at` at the execution Clock time only when the Revision Request is still
