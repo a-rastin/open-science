@@ -8,6 +8,18 @@ name: CHANGELOG.md
 
 ### Added
 
+- Manager Order acceptance at `POST /manager/orders/:orderId/accept` from the detail page's
+  `پذیرش سفارش` action, offered only in Awaiting Acceptance, requiring the Manager session and CSRF
+  token, returning a 303 redirect with a Persian flash message on success or re-rendering the
+  detail page with the mapped Persian guard reason; repeated or stale submissions are rejected
+  without side effects.
+- Guarded `Orders.accept` that succeeds only from Awaiting Acceptance, records `acceptedAt` from
+  the injected Clock, sets `deadlineAt` to seven whole 24-hour periods later or three for a Rush
+  Order once and never recomputed, moves the Order to In Progress, locks the Title with
+  `TITLE_LOCKED` on later edits, and rejects other source states with `INVALID_STATE_TRANSITION`.
+- Single-transaction acceptance scheduling of an `order.deadline_due` job with dedupe key
+  `order:<orderId>:deadline` at `deadlineAt`, with rollback of acceptance and the job on failure
+  and a single acceptance and job under repeated or concurrent submissions.
 - Manager Orders list at `GET /manager/orders` that requires a valid session, shows each Order's
   Persian state label, Jalali Deadline in `Asia/Tehran` with Persian digits, overdue marker, and
   Payment summary from `Payments`, and offers awaiting-acceptance, active, delivered, and
