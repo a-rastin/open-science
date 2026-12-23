@@ -8,6 +8,10 @@ name: CHANGELOG.md
 
 ### Added
 
+- Structured JSON logger honoring `LOG_LEVEL` with `debug`, `info`, `warn`, `error`, and `silent` thresholds, one parseable JSON object per event with `time`, `level`, `event`, `module`, `operation`, request or job correlation fields, preserved `errorCode`, injectable clock and output, and stdout default output.
+- Shared recursive redaction removing Telegram bot tokens, webhook secrets, database URLs and credentials, phone numbers, Titles, Revision Request text, raw Telegram update bodies, request headers/body, and session or authentication tokens from messages, nested metadata, arrays, and Error instances while preserving diagnostic context and error codes.
+- Optional logger wiring on dashboard and operations seams emitting request completion/failure with request ids, webhook payment anomalies with request correlation, job completion/failure with job ids and kinds, and immediate notification failures without logging raw update bodies or personal data.
+- Ticket tests with the logging harness covering JSON structure and levels, error-code preservation, maintenance diagnostics, sensitive-value redaction across keys and string patterns, and end-to-end dashboard, payment-anomaly, and job logging with no login or session token leakage.
 - Committed `.env.example` documenting the complete environment contract with required variables, optional defaults, purposes, and placeholder secret values and no real credentials.
 - Ticket contract tests at the `parseConfig` seam covering every required and defaulted environment variable, required-variable failures, defaults, positive whole-integer and `http`/`https` URL validation, secret non-echo, and a valid `.env.example` that parses with the documented defaults.
 - Payment-gate queries for Deposit, Final Payment, and Revision Fee excluding refunded Payments by returning only applied unrefunded rows from `findApplied`, keeping refunded Payments visible on Order and Revision surfaces for audit and never deleting them, and freeing the applied-unrefunded slot so a replacement successful payment can be recorded and applied on a new Payment row.
