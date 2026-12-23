@@ -8,6 +8,17 @@ name: CHANGELOG.md
 
 ### Added
 
+- `telegram.send_document` delivery job that resolves the stored Deliverable version metadata
+  from its payload, sends the package through the Telegram Gateway `sendDocument` file-reference
+  variant to the Customer chat without reading or storing package bytes on the VPS, uses dedupe key
+  `deliver:<orderId>:<version>`, retries up to eight attempts with exponential backoff from five
+  seconds capped at one hour while honoring Telegram 429 retry-after, marks done only after
+  success, and leaves permanent failures as visible failed jobs with `last_error`.
+- My Orders `دریافت فایل‌ها` action for a Delivered Order with a released Deliverable that enqueues
+  delivery of the current released version under the shared dedupe key, while Awaiting Final
+  Payment replies with a `PAYMENT_REQUIRED` Persian explanation, other non-Delivered states receive
+  stale-action Persian copy, missing released versions are refused without side effects, and
+  unreleased Deliverables are never sent.
 - Idempotent Final Payment settlement on `successful_payment` deduplicating by Telegram payment
   charge id so repeated observations return the existing Payment with no new Payment, applied
   marker, version release, or job, and recording new off-pathway payments unattached.
