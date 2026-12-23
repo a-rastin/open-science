@@ -215,3 +215,17 @@ The existing deliverable upload form and route accept an In Revision Order only 
 
 **Rejected alternative:** mirror Order semantics by letting the persisted marker outrank state in overdue visibility and having `markDeadlineMissed` throw like `Orders.markDeadlineMissed` when the conditional update loses a race. Rejected because a Fulfilled or Withdrawn request would remain flagged overdue after the Manager resolved it, and a retry racing fulfilment would fail and retry for an outcome that is already correct. Storing the turnaround deadline or scheduled run time instead of the execution Clock was also rejected for the same reason as Orders: it conflates the agreed due instant with the first observed miss.
 
+## Unpaid revision confirmation re-attempts the stored fee message after commit
+
+**Id:** cf2b5410-4537-4428-b960-4d0f5080085a
+**Type:** decision
+**Status:** active
+**Evidence:** inferred
+**Source:** dev/specs/spec-06.md user stories and Implementation Decisions ("Gate behavior and lifecycle separation", "Modules and ownership"); dev/tickets/spec-06/ticket-03.md; `src/app/operations/index.ts` (`confirmRevision`, `scheduleRevisionFeePayment`, `attemptMessage`); tests/tdd/spec-06-ticket-03-test-02.ts, tests/tdd/spec-06-ticket-03-test-03.ts; commits b7137a0 and 1747048
+**Revisit when:** each confirmation is expected to enqueue a fresh fee-message job, or the fee message resend gains durable retry semantics
+
+`confirmRevision` still schedules the `invoice:<invoiceId>:send` job through `scheduleRevisionFeePayment` inside its UnitOfWork transaction, but captures the returned OutgoingMessage payload, and after the transaction commits and only when `unpaid` is true calls `attemptMessage(payload)` before throwing `REVISION_FEE_UNPAID`. `attemptMessage` catches send errors and logs `notification_immediate_failed`, so a Telegram failure does not replace the unpaid error. No new invoice or Payment row is created; the resend reuses the existing per-request Revision Fee invoice link and message.
+
+**Reason:** confirmation after a fee refund must visibly re-send the existing fee message without duplicating the invoice, Payment, or per-invoice scheduler state. The stored payment message was originally sent through a deduped invoice job keyed to the invoice, so rescheduling alone cannot deliver fresh after a prior send; an immediate post-commit attempt makes the rejected confirmation actually resend it. Keeping the send after commit and outside the rollback means an external Telegram call cannot undo or block the committed fee setup and unpaid outcome, matching the other immediate-send paths. The trade-off is that this resend is best-effort and not durably retried: if Telegram fails after commit, only an existing pending job can retry, or the Manager or Customer must trigger the action again.
+
+**Rejected alternative:** rely only on rescheduling the deduped `invoice:<invoiceId>:send` job, or mint a per-confirmation dedupe key or durable job row. Relying only on the stable key leaves the Customer without a new message once the original job ran; a fresh key or row adds scheduler state for a resend and needs lifecycle cleanup. Sending inside the transaction or turning a send failure into a different error was also rejected because the unpaid gate and committed fee artifacts must stand even when Telegram is temporarily unavailable, and a transaction rollback cannot undo an external send.
