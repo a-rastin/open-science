@@ -1,5 +1,4 @@
 import { readdir, readFile } from "node:fs/promises";
-import { fileURLToPath } from "node:url";
 import { join } from "node:path";
 
 export interface MigrationTransaction {
@@ -20,9 +19,10 @@ export interface RunMigrationCommandOptions {
   writeError?: (line: string) => void;
 }
 
-const DEFAULT_MIGRATIONS_DIR = fileURLToPath(
-  new URL("../db/migrations/", import.meta.url),
-);
+const DEFAULT_MIGRATIONS_DIR =
+  typeof __dirname === "string"
+    ? join(__dirname, "../db/migrations")
+    : join(process.cwd(), "src/db/migrations");
 
 function redactor(env: Record<string, string | undefined>): (text: string) => string {
   const secrets = new Set<string>();

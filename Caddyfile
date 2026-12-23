@@ -1,0 +1,4 @@
+# Replace manager.example.com with the deployed domain. Caddy obtains TLS automatically.
+manager.example.com {
+	reverse_proxy app:3000
+}

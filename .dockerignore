@@ -1,0 +1,7 @@
+node_modules
+.git
+.openidea
+.env
+dev
+tests
+coverage
