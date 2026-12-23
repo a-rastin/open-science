@@ -67,7 +67,7 @@ name: index
 
 ## P
 
-- [payments.md](payments.md) — link-before-record invoices, one invoice reused per Order and purpose, purpose-aware validation-only pre-checkout with chat-bound ownership, atomic idempotent settlement, unattached anomalies, and cancellation leaving Payments untouched
+- [payments.md](payments.md) — link-before-record invoices, one invoice reused per Order and purpose, purpose-aware validation-only pre-checkout with chat-bound ownership, atomic idempotent settlement with versioned Deliverable release, unattached anomalies, and cancellation leaving Payments untouched
 
 ## Q
 

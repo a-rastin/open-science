@@ -116,28 +116,64 @@ answered and binding details should not be disclosed). Making the chat check opt
 `chatId` is missing was also rejected; the update shape carries `chatId`, and earlier
 pre-checkout tests were updated to supply it rather than weakening the check.
 
-## Settlement commits Payment, Order advance, and confirmation job together
+## Settlement commits Payment, Order transition, and side-effect job together
 
 **Id:** 512b797c-4b9b-4c62-83ea-c1f4524b3c34
 **Type:** decision
 **Status:** active
 **Evidence:** inferred
-**Source:** dev/specs/spec-02.md user story 25 and Implementation Decisions ("Payment observation and settlement"); dev/system-design.md §2.2; `src/app/operations/index.ts` (`handleSuccessfulPayment`); tests/tdd/spec-02-ticket-03-test-03.ts
+**Source:** dev/specs/spec-02.md user story 25 and Implementation Decisions ("Payment observation and settlement"); dev/specs/spec-04.md user stories 26–28 and Implementation Decisions ("Final Payment settlement and release"); dev/system-design.md §2.2; `src/app/operations/index.ts` (`handleSuccessfulPayment`); tests/tdd/spec-02-ticket-03-test-03.ts, tests/tdd/spec-04-ticket-04-test-02.ts, tests/tdd/spec-04-ticket-04-test-03.ts
 **Revisit when:** settlement work can be resumed across separate transactions, or the webhook no longer retries on failure
 
-A new successful payment is recorded, marked applied, advances its Order from Draft to Awaiting
-Acceptance, and enqueues the Customer confirmation inside one UnitOfWork transaction. Any failure
-in the sequence rolls back all of it.
+A new successful payment is recorded, marked applied, advances its Order, and enqueues the
+resulting job inside one UnitOfWork transaction: a Deposit moves Draft to Awaiting Acceptance and
+enqueues the Customer confirmation, while a Final Payment moves Awaiting Final Payment to Delivered,
+marks the current Deliverable version delivered, and enqueues its package delivery. Any failure in
+the sequence rolls back all of it.
 
 **Reason:** payment deduplication by charge id runs first on every observation. If the Payment were
-committed before the Order transition or job enqueue, a later failure would leave the charge
-recorded, so Telegram's redelivery would return the existing Payment as a no-op and never finish
-advancing the Order. Enqueuing the confirmation in the same transaction also ensures the Customer is
-not told the Deposit was recorded when the Order did not advance.
+committed before the Order transition, Deliverable release, or job enqueue, a later failure would
+leave the charge recorded, so Telegram's redelivery would return the existing Payment as a no-op and
+never finish advancing the Order or releasing the files. Enqueuing the confirmation or delivery in
+the same transaction also ensures the Customer is not told the Deposit was recorded when the Order
+did not advance, and no package is released or sent when the Final Payment was not applied.
 
-**Rejected alternative:** commit the Payment first and apply or advance in follow-up operations or a
-repair job. Rejected because partial state makes redelivery look like a duplicate and requires
-reconciliation that does not exist in version 1.
+**Rejected alternative:** commit the Payment first and apply the advance, release, or enqueue in
+follow-up operations or a repair job. Rejected because partial state makes redelivery look like a
+duplicate and requires reconciliation that does not exist in version 1.
+
+## Final Payment release marks only the current Deliverable version
+
+**Id:** 44e738eb-9316-4db9-a41a-78ec59a52ce1
+**Type:** decision
+**Status:** active
+**Evidence:** inferred
+**Source:** dev/specs/spec-04.md user stories 22, 29 and Implementation Decisions ("Deliverable versions", "Replacement before payment", "Final Payment settlement and release", "Delivery and resend"); dev/system-design.md §8.1; `src/app/operations/index.ts` (`handleSuccessfulPayment`); tests/tdd/spec-04-ticket-04-test-02.ts, tests/tdd/spec-04-ticket-04-test-03.ts
+**Revisit when:** Final Payment can release more than one version, or the delivery job no longer shares the `deliver:<orderId>:<version>` key
+
+On a valid Final Payment, `handleSuccessfulPayment` looks up `deliverables.currentVersion(orderId)`
+— the highest version number, which is the latest replacement registered while the Order stayed
+Awaiting Final Payment — and marks only that version delivered, leaving earlier unreleased versions
+untouched. The scheduled `telegram.send_document` job is keyed `deliver:<orderId>:<version>` and
+runs at the settlement instant. If the Order is Awaiting Final Payment but has no Deliverable
+version, settlement throws `DELIVERABLE_NOT_FOUND` inside the transaction, rolling back the recorded
+Payment and every other write instead of recording the Payment unattached.
+
+**Reason:** a replacement upload appends a new unreleased version without changing Order state, so
+the highest version is the package the Customer paid to receive; older versions remain unreleased so
+they cannot be sent later by mistake. Scoping the delivery job key by version keeps one delivery job
+per released version and lets a later revision's version carry its own delivery, while repeated
+settlement of the same version is already absorbed by charge-id dedupe and job dedupe. A missing
+version cannot occur through the normal flow because first readiness creates version 1 and moves the
+Order to Awaiting Final Payment in one transaction; treating that state as an unattached-payment
+anomaly would preserve the Payment while leaving a paid Order with nothing to release, whereas
+throwing keeps the webhook retryable and commits no partial settlement.
+
+**Rejected alternative:** treat a missing Deliverable like any other ineligible Final Payment
+observation — record the Payment unattached, log an anomaly, and return. Rejected because the
+Awaiting Final Payment state asserts that a ready package exists, so its absence is a broken
+invariant rather than a charge awaiting a refund; rolling back keeps the settlement all-or-nothing
+and surfaces the failure to Telegram's retry.
 
 ## Repeated successful payment observations are no-ops by charge id
 
@@ -145,7 +181,7 @@ reconciliation that does not exist in version 1.
 **Type:** decision
 **Status:** active
 **Evidence:** inferred
-**Source:** dev/specs/spec-02.md user story 24 and Implementation Decisions ("Payment observation and settlement"); dev/system-design.md §2.2; `src/app/operations/index.ts` (`handleSuccessfulPayment`); `src/modules/payments/index.ts` (`recordSuccessfulPayment`); tests/tdd/spec-02-ticket-03-test-03.ts
+**Source:** dev/specs/spec-02.md user story 24 and Implementation Decisions ("Payment observation and settlement"); dev/specs/spec-04.md user story 26 and Implementation Decisions ("Final Payment settlement and release"); dev/system-design.md §2.2; `src/app/operations/index.ts` (`handleSuccessfulPayment`); `src/modules/payments/index.ts` (`recordSuccessfulPayment`); tests/tdd/spec-02-ticket-03-test-03.ts, tests/tdd/spec-04-ticket-04-test-02.ts
 **Revisit when:** Telegram changes charge identifiers, or settlement can be initiated from more than one observation path
 
 The operation looks up the Payment by `telegramPaymentChargeId` before inspecting eligibility,
@@ -167,12 +203,13 @@ would collapse distinct charges or miss duplicates among extras.
 **Type:** decision
 **Status:** active
 **Evidence:** inferred
-**Source:** dev/specs/spec-02.md user stories 27–28 and Implementation Decisions ("Payment observation and settlement"); dev/system-design.md DS12; `src/app/operations/index.ts` (`handleSuccessfulPayment`); tests/tdd/spec-02-ticket-03-test-03.ts
+**Source:** dev/specs/spec-02.md user stories 27–28 and Implementation Decisions ("Payment observation and settlement"); dev/specs/spec-04.md user stories 35–36 and Implementation Decisions ("Final Payment settlement and release"); dev/system-design.md DS12; `src/app/operations/index.ts` (`handleSuccessfulPayment`); tests/tdd/spec-02-ticket-03-test-03.ts, tests/tdd/spec-04-ticket-04-test-04.ts
 **Revisit when:** version 1 gains automatic refunds or a reconciliation queue for anomalous payments
 
-When a successful payment resolves to an invoice but currency or amount does not match, the Order is
-no longer a complete Draft, its purpose is not Deposit, or an applied unrefunded Deposit already
-exists, the operation still records the Payment for that Order and purpose with `appliedAt = null`,
+When a successful payment resolves to an invoice but currency or amount does not match, the Order no
+longer accepts that invoice purpose — not a complete Draft for a Deposit, not Awaiting Final
+Payment for a Final Payment — or an applied unrefunded Payment already exists for that Order and
+purpose, the operation still records the Payment for that Order and purpose with `appliedAt = null`,
 logs an anomaly, and leaves the Order and other state unchanged. A payload that matches no invoice
 is logged and ignored because there is no Order or purpose to record it against.
 
@@ -183,8 +220,8 @@ one-applied-payment invariant without advancing an Order that did not qualify.
 
 **Rejected alternative:** ignore any payment that cannot be settled, or apply it to the Order
 anyway. Ignoring loses the record needed for a manual refund; applying it would advance an Order
-whose quote does not match the money received or that already has a Deposit. Automatic refund was
-also not chosen: Manager refunds are explicit per Payment.
+whose quote does not match the money received or that already has an applied payment for that half.
+Automatic refund was also not chosen: Manager refunds are explicit per Payment.
 
 ## Cancellation changes only the Order and leaves Payments and invoices untouched
 

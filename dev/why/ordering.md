@@ -175,13 +175,13 @@ terminal.
 method that assumes eligibility. Rejected because every caller would repeat the matrix and a
 stale form or callback could bypass the check before writing.
 
-## Guarded acceptance, cancellation, and missed-Deadline writes use an optional conditional repository update
+## Guarded acceptance, cancellation, missed-Deadline, and Final Payment writes use an optional conditional repository update
 
 **Id:** af9ef56b-a927-4b10-bf52-9c1ad9bdb4f5
 **Type:** workaround
 **Status:** active
 **Evidence:** inferred
-**Source:** dev/specs/spec-03.md Implementation Decisions ("State guards and persistence") and Testing Decisions; dev/system-design.md §2.2 and §5; commits 1034140, 3682187, dec6aba, and 8eb1313; `src/modules/ordering/index.ts` (`OrdersRepository`, `accept`, `cancel`, `markDeadlineMissed`); tests/tdd/spec-03-ticket-04-harness.ts, tests/tdd/spec-03-ticket-05-test-01.ts, tests/tdd/spec-03-ticket-06-harness.ts
+**Source:** dev/specs/spec-03.md Implementation Decisions ("State guards and persistence") and Testing Decisions; dev/specs/spec-04.md Implementation Decisions ("Ordering guards"); dev/system-design.md §2.2 and §5; commits 1034140, 3682187, dec6aba, and 8eb1313; `src/modules/ordering/index.ts` (`OrdersRepository`, `accept`, `cancel`, `markDeadlineMissed`, `recordFinalPayment`); tests/tdd/spec-03-ticket-04-harness.ts, tests/tdd/spec-03-ticket-05-test-01.ts, tests/tdd/spec-03-ticket-06-harness.ts, tests/tdd/spec-04-ticket-04-test-01.ts
 **Revisit when:** earlier fakes implement `updateIfState` or a production repository replaces the repository seam
 
 `OrdersRepository.updateIfState(order, expectedState): Promise<boolean>` is optional.
@@ -190,17 +190,21 @@ stale form or callback could bypass the check before writing.
 `Orders.cancel` uses it similarly to write only while the stored Order is still the state it
 read, throwing `INVALID_STATE_TRANSITION` if the update loses a race. `Orders.markDeadlineMissed`
 uses it with the state it read so a concurrent transition cannot receive a missed-Deadline
-marker, and throws `INVALID_STATE_TRANSITION` if the state changed. When absent all three fall
-back to an unconditional `repository.update(next)`.
+marker, and throws `INVALID_STATE_TRANSITION` if the state changed. `Orders.recordFinalPayment`
+uses it to move only from `awaiting_final_payment` to `delivered` and throws
+`INVALID_STATE_TRANSITION` when it returns false. When absent all four fall back to an
+unconditional `repository.update(next)`.
 
 **Reason:** the guarded conditional update is what makes concurrent or repeated acceptance
 submissions leave one acceptance, one job, and unchanged timestamps, concurrent or repeated
 cancellations leave one `cancelledAt` and one transition, and a concurrent transition blocks a
-missed-Deadline write from landing on the Order's new state. Earlier ticket fake repositories
-implement only `insert`, `update`, and reads, so making the method optional let acceptance,
-cancellation, and missed-Deadline writes be added without rewriting the spec-02 and spec-03
-fakes; the ticket-04 and ticket-05 harnesses add the conditional method, and the ticket-06
-harness extends it to inject write failures, emulating `UPDATE ... WHERE state = ?`.
+missed-Deadline write from landing on the Order's new state; a repeated or racing Final Payment
+transition likewise leaves one Delivered write instead of overwriting a cancelled or advanced Order.
+Earlier ticket fake repositories implement only `insert`, `update`, and reads, so making the
+method optional let acceptance, cancellation, missed-Deadline, and Final Payment writes be added
+without rewriting the spec-02 and spec-03 fakes; the spec-03 ticket-04 and ticket-05 harnesses add
+the conditional method, and the spec-03 ticket-06 harness extends it to inject write failures,
+emulating `UPDATE ... WHERE state = ?`.
 
 **Rejected alternative:** make `updateIfState` required and add it to every existing fake
 repository. Rejected because that edits earlier tickets' tests for a later ticket's seam. The
@@ -213,25 +217,28 @@ concurrency guard depends on the repository supplying it.
 **Type:** decision
 **Status:** active
 **Evidence:** inferred
-**Source:** dev/specs/spec-03.md user story 34 and Implementation Decisions ("Deadline job and overdue visibility"); dev/specs/spec-04.md Implementation Decisions ("Final Payment invoice and pre-checkout", "Delivery and resend"); dev/system-design.md §8.1 ("Job kinds"); `src/app/operations/index.ts` (`OperationsScope.scheduler.schedule`, `acceptOrder`, `uploadDeliverable`, `resendFinalPayment`, `handleDeadlineDue`, `TELEGRAM_MESSAGE_JOB`); tests/tdd/spec-03-ticket-06-harness.ts; tests/tdd/spec-03-ticket-06-test-03.ts; tests/tdd/spec-04-ticket-02-harness.ts
+**Source:** dev/specs/spec-03.md user story 34 and Implementation Decisions ("Deadline job and overdue visibility"); dev/specs/spec-04.md Implementation Decisions ("Final Payment invoice and pre-checkout", "Final Payment settlement and release", "Delivery and resend"); dev/system-design.md §8.1 ("Job kinds"); `src/app/operations/index.ts` (`OperationsScope.scheduler.schedule`, `acceptOrder`, `uploadDeliverable`, `resendFinalPayment`, `handleSuccessfulPayment`, `handleDeadlineDue`, `TELEGRAM_MESSAGE_JOB`); tests/tdd/spec-03-ticket-06-harness.ts; tests/tdd/spec-03-ticket-06-test-03.ts; tests/tdd/spec-04-ticket-02-harness.ts
 **Revisit when:** the scheduler adapter owns retry defaults per job kind, or another job kind needs a different backoff field
 
 `Operations.acceptOrder` passes `maxAttempts: 5` and `backoffMs: 60_000` on the
 `order.deadline_due` job in addition to its dedupe key and payload. `uploadDeliverable` and
 `resendFinalPayment` pass `maxAttempts: 8` and `backoffMs: 5_000` on their
-`telegram.send_message` jobs through `TELEGRAM_MESSAGE_JOB`. Both retry fields are optional on
+`telegram.send_message` jobs through `TELEGRAM_MESSAGE_JOB`, and `handleSuccessfulPayment` passes
+those same fields on the Final Payment `telegram.send_document` delivery job through the same
+constant. Both retry fields are optional on
 `OperationsScope.scheduler.schedule`. When a job handler throws, the scheduler leaves the job
 pending at `runAt = now + backoffMs` until `maxAttempts` is reached, then marks it failed; a
 successful or no-op run marks it done. The dedupe key keeps a repeated schedule from creating
 another job, and the scheduler applies the retry settings stored on the job rather than a handler
 or a kind switch choosing them.
 
-**Reason:** the scheduler is a generic durable seam shared by message and Deadline jobs with
-different retry policies, so the policy belongs to the job the operation schedules rather than
+**Reason:** the scheduler is a generic durable seam shared by message, document, and Deadline jobs
+with different retry policies, so the policy belongs to the job the operation schedules rather than
 to the handler or to a kind-conditional switch inside a scheduler. Carrying the fields on each
-job lets the Deadline and message call sites state their spec policies (five attempts and one
-minute for Deadline; eight attempts and five seconds for message jobs, capped per the design)
-while earlier callers that do not own a retry policy leave them unset for the adapter's defaults.
+job lets the Deadline and message/document call sites state their spec policies (five attempts and
+one minute for Deadline; eight attempts and five seconds for message and delivery jobs, capped per
+the design) while earlier callers that do not own a retry policy leave them unset for the adapter's
+defaults.
 
 **Rejected alternative:** have the scheduler choose retry policy by `kind` (for example
 `order.deadline_due` implies five attempts and one minute), or require both fields on every
