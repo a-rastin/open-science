@@ -80,7 +80,7 @@ const PACKAGE_TOO_LARGE_MESSAGE =
 const UPLOAD_SUCCESS_FLASH =
   "بستهٔ تحویل با موفقیت بارگذاری شد و سفارش در انتظار تسویهٔ نهایی است.";
 const UPLOAD_WRONG_STATE_MESSAGE =
-  "بارگذاری بستهٔ تحویل فقط برای سفارش در حال نگارش مجاز است.";
+  "بارگذاری بستهٔ تحویل فقط برای سفارش در حال نگارش یا در انتظار تسویه مجاز است.";
 const UPLOAD_RELAY_FAILED_MESSAGE =
   "ارسال بستهٔ تحویل به تلگرام ناموفق بود. لطفاً دوباره تلاش کنید.";
 const UPLOAD_MISSING_FILE_MESSAGE = "فایل بستهٔ تحویل ارسال نشده است.";
@@ -526,7 +526,7 @@ ${listMarkup}`,
 `
       : "";
     const uploadAction =
-      order.state === "in_progress"
+      order.state === "in_progress" || order.state === "awaiting_final_payment"
         ? `<form method="post" action="/manager/orders/${encodeURIComponent(order.id)}/deliverable" enctype="multipart/form-data">
 <input type="hidden" name="csrf_token" value="${escapeHtml(session.csrfToken)}">
 <input type="file" name="package" accept=".zip,application/zip" required>
@@ -632,8 +632,12 @@ ${paymentMarkup}
     if (!initialOrder) {
       return render(404, "سفارش یافت نشد", "<p>سفارش مورد نظر یافت نشد.</p>");
     }
-    if (initialOrder.state !== "in_progress") {
+    if (
+      initialOrder.state !== "in_progress" &&
+      initialOrder.state !== "awaiting_final_payment"
+    ) {
       return orderDetailPage(session, initialOrder, {
+        errorCode: "INVALID_STATE_TRANSITION",
         error: UPLOAD_WRONG_STATE_MESSAGE,
       });
     }
@@ -648,8 +652,12 @@ ${paymentMarkup}
       if (!order) {
         return render(404, "سفارش یافت نشد", "<p>سفارش مورد نظر یافت نشد.</p>");
       }
-      if (order.state !== "in_progress") {
+      if (
+        order.state !== "in_progress" &&
+        order.state !== "awaiting_final_payment"
+      ) {
         return orderDetailPage(session, order, {
+          errorCode: "INVALID_STATE_TRANSITION",
           error: UPLOAD_WRONG_STATE_MESSAGE,
         });
       }

@@ -612,6 +612,24 @@ export function createOperations({ uow, gateway, clock, idSource, logger }: Oper
     ref: TelegramFileRef,
   ): Promise<{ version: DeliverableVersion; order: Order }> {
     const result = await uow.run(async (scope) => {
+      const existing = await scope.orders.get(orderId);
+      if (!existing) {
+        throw new DomainError("ORDER_NOT_FOUND", "سفارش یافت نشد.");
+      }
+      if (
+        existing.state !== "in_progress" &&
+        existing.state !== "awaiting_final_payment"
+      ) {
+        throw new DomainError(
+          "INVALID_STATE_TRANSITION",
+          "این عملیات در وضعیت فعلی سفارش مجاز نیست.",
+        );
+      }
+      if (existing.state === "awaiting_final_payment") {
+        const version = await scope.deliverables.registerVersion({ orderId, ref });
+        return { version, order: existing, message: null };
+      }
+
       const version = await scope.deliverables.registerVersion({ orderId, ref });
       const order = await scope.orders.attachReadyDeliverable(orderId);
       if (order.finalPaymentStars === null) {
