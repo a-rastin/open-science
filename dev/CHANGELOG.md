@@ -38,3 +38,16 @@ name: CHANGELOG.md
   applied unrefunded Deposit) are recorded unattached for the Order and purpose, logged as an
   anomaly, and leave the Order unchanged; a payload matching no invoice is logged and ignored, and
   applied unrefunded Payments stay unique per Order and purpose while extra Payments are allowed.
+- My Orders list `سفارش‌های من` showing all and only the verified Customer's Orders with exact
+  Persian state labels, Orders queries, and an Order detail view with state, stored intake fields,
+  frozen amounts in Persian digits, and `ادامهٔ سفارش` and `لغو پیش‌نویس` actions only for a Draft;
+  unverified chats, unknown Orders, and other Customers' Orders are rejected with a Persian
+  explanation and no side effect.
+- Draft resume at the first missing University, Degree, Major, Title, or Rush field on the Order,
+  ignoring a stale persisted conversation step, so completed answers survive a restart.
+- Guarded Draft cancellation that sets `cancelledAt`, preserves Draft details, frees the Active
+  Order slot, and clears the conversation draft reference in the same transaction; stale, repeated,
+  or foreign cancel callbacks leave Order and conversation unchanged with a Persian explanation.
+- Menu handling that intercepts `/start`, `فروشگاه`, and `سفارش‌های من` before intake, keeping
+  the main menu available mid-intake without storing labels as answers and showing the menu on
+  `/start` without deleting a Draft.
