@@ -8,6 +8,16 @@ name: CHANGELOG.md
 
 ### Added
 
+- Manager login page at `GET /manager/login` with a Persian RTL `ارسال لینک ورود` form posting
+  to `POST /manager/login/request`, reachable without a Manager session. Each request creates a
+  single-use login challenge storing only the SHA-256 hash of a random 32-byte base64url token with
+  a ten-minute expiry configurable through `LOGIN_CHALLENGE_TTL_SECONDS` (default 600), and sends
+  the `DASHBOARD_BASE_URL` verification link with the URL-encoded token through the Telegram
+  Gateway only to `TELEGRAM_MANAGER_CHAT_ID`; a Telegram failure renders a Persian error and sets
+  no cookie or session.
+- In-memory per-client-IP login rate limiting of five requests per ten minutes, rejecting a sixth
+  with a Persian message and creating no challenge or Telegram message, plus boot-time validation
+  of required login configuration such as `TELEGRAM_MANAGER_CHAT_ID` and `DASHBOARD_BASE_URL`.
 - Shop entry `فروشگاه` offering the single version 1 Service `نگارش پروپوزال`, with the Proposal
   Writing declaration and `decl:accept` callback that creates the Draft Order only after acceptance.
 - Draft intake for University, Degree, Major, Title, and the explicit Rush choice, with the exact
