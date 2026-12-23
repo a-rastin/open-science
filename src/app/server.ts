@@ -158,6 +158,15 @@ function formatJalali(date: Date | null | undefined): string {
   return date ? JALALI_DATE.format(date) : "—";
 }
 
+function isRevisionOverdue(request: RevisionRequest, now: Date): boolean {
+  if (request.status !== "confirmed") return false;
+  if (request.deadlineMissedAt !== null) return true;
+  return (
+    request.turnaroundDeadlineAt !== null &&
+    now.getTime() > request.turnaroundDeadlineAt.getTime()
+  );
+}
+
 function htmlPage(title: string, body: string): string {
   return `<!doctype html>
 <html lang="fa" dir="rtl">
@@ -520,7 +529,8 @@ ${listMarkup}`,
   ): Promise<InjectResponse> {
     const orderPayments = await orderPaymentRows(order.id);
     const orderRevisions = revisions ? await revisions.listByOrder(order.id) : [];
-    const overdue = isOrderOverdue(order, clock.now())
+    const now = clock.now();
+    const overdue = isOrderOverdue(order, now)
       ? '<p class="overdue">مهلت گذشته</p>'
       : "";
     const flashBlock = options.flash
@@ -603,12 +613,15 @@ ${listMarkup}`,
 <button type="submit">تأیید درخواست بازنگری</button>
 </form>`
                   : "";
+              const revisionOverdue = isRevisionOverdue(request, now)
+                ? '<span class="overdue">مهلت بازنگری گذشته</span>'
+                : "";
               return `<li>
 <span>وضعیت بازنگری: ${REVISION_STATUS_LABELS[request.status]}</span>
 <span>نوع هزینه: ${chargeLabel}</span>
 <span>زمان ثبت: ${formatJalali(request.createdAt)}</span>
 <span>زمان تأیید: ${formatJalali(request.confirmedAt)}</span>
-<span>مهلت بازنگری: ${formatJalali(request.turnaroundDeadlineAt)}</span>
+<span>مهلت بازنگری: ${formatJalali(request.turnaroundDeadlineAt)}</span>${revisionOverdue}
 ${contentParts.join("\n")}
 ${confirmForm}
 </li>`;
@@ -654,6 +667,7 @@ ${revisionMarkup}
     flash: string | undefined,
   ): Promise<InjectResponse> {
     const requests = revisions ? await revisions.listForDashboard() : [];
+    const now = clock.now();
     const flashBlock = flash
       ? `<p class="flash">${escapeHtml(flash)}</p>\n`
       : "";
@@ -675,13 +689,16 @@ ${revisionMarkup}
 <button type="submit">تأیید درخواست بازنگری</button>
 </form>`
             : "";
+        const revisionOverdue = isRevisionOverdue(request, now)
+          ? '<span class="overdue">مهلت بازنگری گذشته</span>'
+          : "";
         return `<li>
 <a href="/manager/orders/${encodeURIComponent(request.orderId)}">${escapeHtml(order?.title ?? request.orderId)}</a>
 <span>وضعیت: ${REVISION_STATUS_LABELS[request.status]}</span>
 <span>محتوا: ${contentIndicator}</span>
 <span>وضعیت هزینهٔ بازنگری: ${feeState}</span>
 <span>زمان ثبت: ${formatJalali(request.createdAt)}</span>
-<span>مهلت بازنگری: ${formatJalali(request.turnaroundDeadlineAt)}</span>
+<span>مهلت بازنگری: ${formatJalali(request.turnaroundDeadlineAt)}</span>${revisionOverdue}
 ${confirmForm}
 </li>`;
       }),

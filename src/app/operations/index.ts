@@ -1704,6 +1704,20 @@ export function createOperations({
       await gateway.sendMessage(job.payload as OutgoingMessage);
       return;
     }
+    if (job.kind === "revision.deadline_due") {
+      const payload = job.payload as { revisionRequestId?: string };
+      if (!payload?.revisionRequestId) {
+        throw new Error("Invalid revision deadline job payload");
+      }
+      await uow.run(async (scope) => {
+        const revisions = availableRevisions(scope);
+        if (!revisions) {
+          throw new DomainError("REVISION_NOT_FOUND", REVISION_REQUEST_NOT_FOUND_MESSAGE);
+        }
+        await revisions.markDeadlineMissed(payload.revisionRequestId!);
+      });
+      return;
+    }
     if (job.kind === "telegram.send_document") {
       const payload = job.payload as {
         fileId?: string;
