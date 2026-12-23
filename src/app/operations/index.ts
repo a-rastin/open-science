@@ -10,6 +10,11 @@ import {
   type Orders,
 } from "../../modules/ordering/index";
 import type { Invoice, Payments } from "../../modules/payments/index";
+import type {
+  DeliverableVersion,
+  Deliverables,
+  TelegramFileRef,
+} from "../../modules/deliverables/index";
 
 export interface TelegramButton {
   text: string;
@@ -76,6 +81,7 @@ export interface OperationsScope {
   };
   orders: Orders;
   payments: Payments;
+  deliverables: Deliverables;
   scheduler: {
     schedule(job: {
       kind: string;
@@ -540,6 +546,17 @@ export function createOperations({ uow, gateway, clock, idSource, logger }: Oper
     await uow.run((scope) => scope.orders.markDeadlineMissed(orderId));
   }
 
+  async function uploadDeliverable(
+    orderId: string,
+    ref: TelegramFileRef,
+  ): Promise<{ version: DeliverableVersion; order: Order }> {
+    return uow.run(async (scope) => {
+      const version = await scope.deliverables.registerVersion({ orderId, ref });
+      const order = await scope.orders.attachReadyDeliverable(orderId);
+      return { version, order };
+    });
+  }
+
   async function editTitle(chatId: string, orderId: string) {
     const owned = await loadOwnedOrder(chatId, orderId);
     if (!owned) return;
@@ -812,6 +829,7 @@ export function createOperations({ uow, gateway, clock, idSource, logger }: Oper
     },
     requestDepositPayment,
     acceptOrder,
+    uploadDeliverable,
     cancelOrder,
     handleDeadlineDue,
   };

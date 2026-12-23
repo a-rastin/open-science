@@ -9,6 +9,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
+import { expect } from "vitest";
 import { parseConfig } from "../../src/app/config";
 import { createServer } from "../../src/app/server";
 import { createOperations } from "../../src/app/operations/index";

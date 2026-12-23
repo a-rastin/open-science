@@ -1,3 +1,12 @@
+import { randomUUID } from "node:crypto";
+import {
+  closeSync,
+  mkdirSync,
+  openSync,
+  rmSync,
+  writeSync,
+} from "node:fs";
+import { join } from "node:path";
 import type { AppConfig } from "./config";
 import {
   verifyCsrfToken,
@@ -5,6 +14,7 @@ import {
 } from "../modules/manager-console/index";
 import {
   DEGREE_LABELS,
+  DomainError,
   MAJOR_LABELS,
   MANAGER_CANCELLABLE_STATES,
   ORDER_STATE_LABELS,
@@ -14,6 +24,12 @@ import {
   type Orders,
 } from "../modules/ordering/index";
 import type { Payment, Payments } from "../modules/payments/index";
+import {
+  MAX_PACKAGE_BYTES,
+  cleanupStaleTempFiles,
+  type Deliverables,
+  type TelegramFileRef,
+} from "../modules/deliverables/index";
 
 export interface ServerGateway {
   sendMessage(input: { chatId: string; text: string }): Promise<{ messageId: number }>;
@@ -30,9 +46,14 @@ export interface ServerDependencies {
   clock: ServerClock;
   orders?: Orders;
   payments?: Payments;
+  deliverables?: Deliverables;
   operations?: {
     acceptOrder(orderId: string): Promise<Order>;
     cancelOrder?(orderId: string): Promise<Order>;
+    uploadDeliverable?(
+      orderId: string,
+      ref: TelegramFileRef,
+    ): Promise<{ version: unknown; order: Order }>;
   };
 }
 
@@ -41,7 +62,7 @@ export interface InjectRequest {
   url: string;
   remoteAddress?: string;
   headers?: Record<string, string | string[] | undefined>;
-  payload?: string;
+  payload?: string | Uint8Array;
 }
 
 export interface InjectResponse {
@@ -54,6 +75,33 @@ const RATE_LIMIT_MAX = 5;
 const RATE_LIMIT_WINDOW_MS = 10 * 60 * 1000;
 const SESSION_COOKIE = "os_manager_session";
 const FLASH_COOKIE = "os_manager_flash";
+const PACKAGE_TOO_LARGE_MESSAGE =
+  "حجم بستهٔ تحویل بیش از حد مجاز است. حداکثر حجم مجاز ۵۰ مگابایت است.";
+const UPLOAD_SUCCESS_FLASH =
+  "بستهٔ تحویل با موفقیت بارگذاری شد و سفارش در انتظار تسویهٔ نهایی است.";
+const UPLOAD_WRONG_STATE_MESSAGE =
+  "بارگذاری بستهٔ تحویل فقط برای سفارش در حال نگارش مجاز است.";
+const UPLOAD_RELAY_FAILED_MESSAGE =
+  "ارسال بستهٔ تحویل به تلگرام ناموفق بود. لطفاً دوباره تلاش کنید.";
+const UPLOAD_MISSING_FILE_MESSAGE = "فایل بستهٔ تحویل ارسال نشده است.";
+const UPLOAD_INVALID_MULTIPART_MESSAGE =
+  "درخواست بارگذاری بستهٔ تحویل نامعتبر است.";
+
+let uploadQueue: Promise<void> = Promise.resolve();
+
+async function withUploadLock<T>(work: () => Promise<T>): Promise<T> {
+  const previous = uploadQueue;
+  let release!: () => void;
+  uploadQueue = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await previous;
+  try {
+    return await work();
+  } finally {
+    release();
+  }
+}
 
 const SECURITY_HEADERS: Record<string, string> = {
   "referrer-policy": "no-referrer",
@@ -165,8 +213,108 @@ function parseCookies(header: string | undefined): Record<string, string> {
   return cookies;
 }
 
-function parseForm(payload: string | undefined): URLSearchParams {
-  return new URLSearchParams(payload ?? "");
+function parseForm(payload: string | Uint8Array | undefined): URLSearchParams {
+  return new URLSearchParams(typeof payload === "string" ? payload : "");
+}
+
+function payloadBuffer(payload: string | Uint8Array | undefined): Buffer {
+  if (payload === undefined) return Buffer.alloc(0);
+  if (typeof payload === "string") return Buffer.from(payload, "utf8");
+  if (Buffer.isBuffer(payload)) return payload;
+  return Buffer.from(payload.buffer, payload.byteOffset, payload.byteLength);
+}
+
+function multipartBoundary(contentType: string | undefined): string | null {
+  const match = /boundary=(?:"([^"]+)"|([^;]+))/i.exec(contentType ?? "");
+  if (!match) return null;
+  const boundary = (match[1] ?? match[2] ?? "").trim();
+  return boundary.length > 0 ? boundary : null;
+}
+
+interface MultipartPart {
+  fieldName: string;
+  fileName: string | null;
+  start: number;
+  end: number;
+}
+
+function parseMultipartParts(body: Buffer, boundary: string): MultipartPart[] {
+  const delimiter = Buffer.from(`--${boundary}`, "latin1");
+  let position = body.indexOf(delimiter);
+  if (position === -1) throw new Error("multipart boundary not found");
+  position += delimiter.length;
+  const parts: MultipartPart[] = [];
+  for (;;) {
+    if (position + 1 < body.length && body[position] === 0x2d && body[position + 1] === 0x2d) {
+      return parts;
+    }
+    if (body[position] !== 0x0d || body[position + 1] !== 0x0a) {
+      throw new Error("malformed multipart delimiter");
+    }
+    position += 2;
+    const headerEnd = body.indexOf(Buffer.from("\r\n\r\n", "latin1"), position);
+    if (headerEnd === -1) throw new Error("malformed multipart headers");
+    const headerBlock = body.subarray(position, headerEnd).toString("utf8");
+    const nextBoundary = body.indexOf(
+      Buffer.from(`\r\n--${boundary}`, "latin1"),
+      headerEnd + 4,
+    );
+    if (nextBoundary === -1) throw new Error("unterminated multipart part");
+    let fieldName = "";
+    let fileName: string | null = null;
+    for (const line of headerBlock.split("\r\n")) {
+      if (!line.toLowerCase().startsWith("content-disposition:")) continue;
+      const nameMatch = /(?:^|;)\s*name="([^"]*)"/i.exec(line);
+      if (nameMatch) fieldName = nameMatch[1];
+      const fileNameMatch = /(?:^|;)\s*filename="([^"]*)"/i.exec(line);
+      if (fileNameMatch) fileName = fileNameMatch[1];
+    }
+    if (!fieldName) throw new Error("multipart part missing name");
+    parts.push({ fieldName, fileName, start: headerEnd + 4, end: nextBoundary });
+    position = nextBoundary + 2 + delimiter.length;
+  }
+}
+
+function multipartFieldValue(
+  body: Buffer,
+  parts: MultipartPart[],
+  fieldName: string,
+): string | undefined {
+  const part = parts.find(
+    (candidate) => candidate.fieldName === fieldName && candidate.fileName === null,
+  );
+  return part ? body.subarray(part.start, part.end).toString("utf8") : undefined;
+}
+
+function writeMultipartFile(
+  targetPath: string,
+  body: Buffer,
+  part: MultipartPart,
+): void {
+  let fd: number | undefined;
+  try {
+    fd = openSync(targetPath, "w");
+    let written = 0;
+    const chunkSize = 1024 * 1024;
+    for (let offset = part.start; offset < part.end; offset += chunkSize) {
+      const end = Math.min(part.end, offset + chunkSize);
+      const length = end - offset;
+      if (written + length > MAX_PACKAGE_BYTES) {
+        throw new DomainError("PACKAGE_TOO_LARGE", PACKAGE_TOO_LARGE_MESSAGE);
+      }
+      writeSync(fd, body, offset, length);
+      written += length;
+    }
+  } catch (error) {
+    if (fd !== undefined) {
+      closeSync(fd);
+      fd = undefined;
+    }
+    rmSync(targetPath, { force: true });
+    throw error;
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
 }
 
 function decodePathPart(value: string): string {
@@ -194,8 +342,10 @@ export function createServer({
   clock,
   orders,
   payments,
+  deliverables,
   operations,
 }: ServerDependencies) {
+  cleanupStaleTempFiles(config.tempDir);
   const attemptsByIp = new Map<string, number[]>();
 
   function loginPage(flash: string | undefined): InjectResponse {
@@ -269,10 +419,11 @@ export function createServer({
     session: { csrfToken: string },
     title: string,
     content: string,
+    status = 200,
   ): InjectResponse {
     const csrf = escapeHtml(session.csrfToken);
     return render(
-      200,
+      status,
       title,
       `${content}
 <form method="post" action="/manager/logout">
@@ -342,7 +493,12 @@ ${listMarkup}`,
   async function orderDetailPage(
     session: { csrfToken: string },
     order: Order,
-    options: { flash?: string; error?: string } = {},
+    options: {
+      flash?: string;
+      error?: string;
+      errorCode?: string;
+      status?: number;
+    } = {},
   ): Promise<InjectResponse> {
     const orderPayments = await orderPaymentRows(order.id);
     const overdue = isOrderOverdue(order, clock.now())
@@ -352,7 +508,7 @@ ${listMarkup}`,
       ? `<p class="flash">${escapeHtml(options.flash)}</p>\n`
       : "";
     const errorBlock = options.error
-      ? `<p class="error" role="alert">${escapeHtml(options.error)}</p>\n`
+      ? `<p class="error" role="alert"${options.errorCode ? ` data-error-code="${escapeHtml(options.errorCode)}"` : ""}>${escapeHtml(options.error)}</p>\n`
       : "";
     const acceptAction =
       order.state === "awaiting_acceptance"
@@ -369,6 +525,15 @@ ${listMarkup}`,
 </form>
 `
       : "";
+    const uploadAction =
+      order.state === "in_progress"
+        ? `<form method="post" action="/manager/orders/${encodeURIComponent(order.id)}/deliverable" enctype="multipart/form-data">
+<input type="hidden" name="csrf_token" value="${escapeHtml(session.csrfToken)}">
+<input type="file" name="package" accept=".zip,application/zip" required>
+<button type="submit">بارگذاری بستهٔ تحویل</button>
+</form>
+`
+        : "";
     const degree =
       order.degree !== null ? DEGREE_LABELS[order.degree] : "—";
     const major = order.major !== null ? MAJOR_LABELS[order.major] : "—";
@@ -414,11 +579,130 @@ ${listMarkup}`,
 <dt>مهلت</dt><dd>${formatJalali(order.deadlineAt)}</dd>
 <dt>تاریخ لغو</dt><dd>${formatJalali(order.cancelledAt)}</dd>
 </dl>
-${acceptAction}${cancelAction}<section>
+${acceptAction}${cancelAction}${uploadAction}<section>
 <h2>پرداخت‌ها</h2>
 ${paymentMarkup}
 </section>`,
+      options.status ?? 200,
     );
+  }
+
+  async function uploadDeliverableRoute(
+    session: { csrfToken: string },
+    orderId: string,
+    request: InjectRequest,
+  ): Promise<InjectResponse> {
+    const upload = operations?.uploadDeliverable;
+    const delivery = deliverables;
+    if (!upload || !delivery) {
+      return render(404, "یافت نشد", "<p>صفحهٔ درخواستی یافت نشد.</p>");
+    }
+    const contentType = headerValue(request.headers, "content-type");
+    const boundary = multipartBoundary(contentType);
+    if (!boundary) {
+      return render(
+        400,
+        "درخواست نامعتبر است",
+        `<p>${UPLOAD_INVALID_MULTIPART_MESSAGE}</p>`,
+      );
+    }
+    const body = payloadBuffer(request.payload);
+    let parts: MultipartPart[];
+    try {
+      parts = parseMultipartParts(body, boundary);
+    } catch {
+      return render(
+        400,
+        "درخواست نامعتبر است",
+        `<p>${UPLOAD_INVALID_MULTIPART_MESSAGE}</p>`,
+      );
+    }
+    const submittedCsrf = multipartFieldValue(body, parts, "csrf_token");
+    if (!verifyCsrfToken(session.csrfToken, submittedCsrf)) {
+      return render(
+        400,
+        "درخواست نامعتبر است",
+        "<p>توکن امنیتی درخواست نامعتبر است. لطفاً صفحه را دوباره بارگذاری کنید.</p>",
+      );
+    }
+    const packagePart = parts.find(
+      (part) => part.fieldName === "package" && part.fileName !== null,
+    );
+    const initialOrder = orders ? await orders.get(orderId) : null;
+    if (!initialOrder) {
+      return render(404, "سفارش یافت نشد", "<p>سفارش مورد نظر یافت نشد.</p>");
+    }
+    if (initialOrder.state !== "in_progress") {
+      return orderDetailPage(session, initialOrder, {
+        error: UPLOAD_WRONG_STATE_MESSAGE,
+      });
+    }
+    if (!packagePart) {
+      return orderDetailPage(session, initialOrder, {
+        status: 400,
+        error: UPLOAD_MISSING_FILE_MESSAGE,
+      });
+    }
+    return withUploadLock(async () => {
+      const order = orders ? await orders.get(orderId) : null;
+      if (!order) {
+        return render(404, "سفارش یافت نشد", "<p>سفارش مورد نظر یافت نشد.</p>");
+      }
+      if (order.state !== "in_progress") {
+        return orderDetailPage(session, order, {
+          error: UPLOAD_WRONG_STATE_MESSAGE,
+        });
+      }
+      mkdirSync(config.tempDir, { recursive: true });
+      const uploadPath = join(config.tempDir, `${randomUUID()}.upload`);
+      let written = false;
+      try {
+        writeMultipartFile(uploadPath, body, packagePart);
+        written = true;
+        const ref = await delivery.preparePackage(uploadPath);
+        const { order: updated } = await upload(orderId, ref);
+        return redirect(`/manager/orders/${encodeURIComponent(updated.id)}`, {
+          "set-cookie": `${FLASH_COOKIE}=${encodeURIComponent(UPLOAD_SUCCESS_FLASH)}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=60`,
+        });
+      } catch (error) {
+        const code = (error as { code?: string })?.code;
+        const currentOrder = orders ? await orders.get(orderId) : null;
+        if (!currentOrder) {
+          return render(404, "سفارش یافت نشد", "<p>سفارش مورد نظر یافت نشد.</p>");
+        }
+        if (code === "PACKAGE_TOO_LARGE") {
+          return orderDetailPage(session, currentOrder, {
+            status: 413,
+            errorCode: code,
+            error: PACKAGE_TOO_LARGE_MESSAGE,
+          });
+        }
+        if (code === "PACKAGE_INVALID") {
+          return orderDetailPage(session, currentOrder, {
+            errorCode: code,
+            error:
+              error instanceof DomainError
+                ? error.message
+                : "بستهٔ تحویل نامعتبر است.",
+          });
+        }
+        if (code === "INVALID_STATE_TRANSITION") {
+          return orderDetailPage(session, currentOrder, {
+            errorCode: code,
+            error: UPLOAD_WRONG_STATE_MESSAGE,
+          });
+        }
+        if (code === "ORDER_NOT_FOUND") {
+          return render(404, "سفارش یافت نشد", "<p>سفارش مورد نظر یافت نشد.</p>");
+        }
+        return orderDetailPage(session, currentOrder, {
+          status: 502,
+          error: UPLOAD_RELAY_FAILED_MESSAGE,
+        });
+      } finally {
+        if (written) rmSync(uploadPath, { force: true });
+      }
+    });
   }
 
   async function logout(
@@ -500,6 +784,14 @@ ${paymentMarkup}
             return orderDetailPage(session, order, {
               flash: flashFromCookies(cookies),
             });
+          }
+        }
+
+        if (method === "POST") {
+          const uploadMatch = /^\/manager\/orders\/([^/]+)\/deliverable$/.exec(pathname);
+          if (uploadMatch) {
+            const orderId = decodePathPart(uploadMatch[1]);
+            return uploadDeliverableRoute(session, orderId, request);
           }
         }
 
