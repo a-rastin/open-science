@@ -8,6 +8,7 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import type { AppConfig } from "./config";
+import type { Logger } from "./logger";
 import {
   verifyCsrfToken,
   type ManagerAuthentication,
@@ -64,6 +65,7 @@ export interface ServerDependencies {
       ref: TelegramFileRef,
     ): Promise<{ version: unknown; order: Order }>;
   };
+  logger?: Logger;
 }
 
 export interface InjectRequest {
@@ -228,9 +230,13 @@ function render(
   };
 }
 
-function redirect(location: string, headers: Record<string, string | string[]> = {}): InjectResponse {
+function redirect(
+  location: string,
+  headers: Record<string, string | string[]> = {},
+  statusCode = 303,
+): InjectResponse {
   return {
-    statusCode: 303,
+    statusCode,
     headers: {
       ...SECURITY_HEADERS,
       location,
@@ -398,6 +404,7 @@ export function createServer({
   deliverables,
   revisions,
   operations,
+  logger,
 }: ServerDependencies) {
   cleanupStaleTempFiles(config.tempDir);
   const attemptsByIp = new Map<string, number[]>();
@@ -456,9 +463,13 @@ export function createServer({
   async function verifyLogin(rawToken: string): Promise<InjectResponse> {
     try {
       const { rawSessionToken } = await managerAuth.verifyChallenge(rawToken);
-      return redirect("/manager/orders", {
-        "set-cookie": `${SESSION_COOKIE}=${rawSessionToken}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=${config.sessionTtlSeconds}`,
-      });
+      return redirect(
+        "/manager/orders",
+        {
+          "set-cookie": `${SESSION_COOKIE}=${rawSessionToken}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=${config.sessionTtlSeconds}`,
+        },
+        302,
+      );
     } catch (error) {
       if ((error as { code?: string })?.code !== "AUTH_INVALID") throw error;
       return render(
@@ -943,10 +954,11 @@ ${listMarkup}`,
     });
   }
 
-  return {
-    async inject(request: InjectRequest): Promise<InjectResponse> {
-      const method = request.method.toUpperCase();
-      const url = new URL(request.url, "http://localhost");
+  async function handleInject(
+    request: InjectRequest,
+    method: string,
+    url: URL,
+  ): Promise<InjectResponse> {
       const pathname = url.pathname;
       const cookies = parseCookies(headerValue(request.headers, "cookie"));
 
@@ -1193,6 +1205,33 @@ ${listMarkup}`,
       }
 
       return render(404, "یافت نشد", "<p>صفحهٔ درخواستی یافت نشد.</p>");
+  }
+
+  return {
+    async inject(request: InjectRequest): Promise<InjectResponse> {
+      const method = request.method.toUpperCase();
+      const url = new URL(request.url, "http://localhost");
+      const requestId =
+        headerValue(request.headers, "x-request-id")?.trim() || randomUUID();
+      const operation = `${method} ${url.pathname}`;
+      try {
+        const response = await handleInject(request, method, url);
+        logger?.info("request_completed", {
+          module: "dashboard",
+          operation,
+          requestId,
+          statusCode: response.statusCode,
+        });
+        return response;
+      } catch (error) {
+        logger?.error("request_failed", {
+          module: "dashboard",
+          operation,
+          requestId,
+          error,
+        });
+        throw error;
+      }
     },
   };
 }

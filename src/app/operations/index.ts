@@ -32,6 +32,7 @@ import {
   type ReplyMarkup,
   type TelegramButton,
 } from "../../modules/notifications/index";
+import type { Logger } from "../logger";
 
 export type { ReplyMarkup, TelegramButton } from "../../modules/notifications/index";
 
@@ -122,7 +123,7 @@ export interface OperationsDependencies {
   clock: { now(): Date };
   idSource: { next(): string };
   managerChatId?: string;
-  logger?: { warn(...args: unknown[]): void };
+  logger?: Logger;
 }
 
 const MENU_TEXT = [
@@ -536,9 +537,10 @@ export function createOperations({
     try {
       await gateway.sendMessage(payload);
     } catch (error) {
-      logger?.warn({
-        event: "notification_immediate_failed",
-        error: error instanceof Error ? error.message : String(error),
+      logger?.warn("notification_immediate_failed", {
+        module: "notifications",
+        operation: "sendMessage",
+        error: error instanceof Error ? error : String(error),
       });
     }
   }
@@ -1472,17 +1474,38 @@ export function createOperations({
     return gateway.answerPreCheckoutQuery({ preCheckoutQueryId, ok: true });
   }
 
-  async function handleSuccessfulPayment(update: TelegramUpdate) {
+  function logPaymentAnomaly(
+    reason: string,
+    fields: Record<string, unknown>,
+    requestId?: string,
+  ) {
+    logger?.warn("payment_anomaly", {
+      event: "payment_anomaly",
+      module: "webhook",
+      operation: "handleUpdate",
+      ...(requestId ? { requestId } : {}),
+      reason,
+      ...fields,
+    });
+  }
+
+  async function handleSuccessfulPayment(
+    update: TelegramUpdate,
+    context: { requestId?: string } = {},
+  ) {
+    const requestId = context.requestId;
     let settledReply: { chatId: string; text: string } | null = null;
     await uow.run(async (scope) => {
       const invoice = await scope.payments.findInvoiceByPayload(update.invoicePayload ?? "");
       if (!invoice) {
-        logger?.warn({
-          event: "payment_anomaly",
-          reason: "unknown_invoice_payload",
-          invoicePayload: update.invoicePayload,
-          telegramPaymentChargeId: update.telegramPaymentChargeId,
-        });
+        logPaymentAnomaly(
+          "unknown_invoice_payload",
+          {
+            invoicePayload: update.invoicePayload,
+            telegramPaymentChargeId: update.telegramPaymentChargeId,
+          },
+          requestId,
+        );
         return;
       }
 
@@ -1493,15 +1516,17 @@ export function createOperations({
             ? await revisions.get(invoice.revisionRequestId)
             : null;
         if (!revision || revision.orderId !== invoice.orderId) {
-          logger?.warn({
-            event: "payment_anomaly",
-            reason: "revision_request_not_found",
-            invoicePayload: update.invoicePayload,
-            telegramPaymentChargeId: update.telegramPaymentChargeId,
-            invoiceId: invoice.id,
-            orderId: invoice.orderId,
-            revisionRequestId: invoice.revisionRequestId,
-          });
+          logPaymentAnomaly(
+            "revision_request_not_found",
+            {
+              invoicePayload: update.invoicePayload,
+              telegramPaymentChargeId: update.telegramPaymentChargeId,
+              invoiceId: invoice.id,
+              orderId: invoice.orderId,
+              revisionRequestId: invoice.revisionRequestId,
+            },
+            requestId,
+          );
           return;
         }
 
@@ -1523,25 +1548,29 @@ export function createOperations({
           update.totalAmount !== invoice.amountStars ||
           invoice.amountStars !== REVISION_FEE_STARS
         ) {
-          logger?.warn({
-            event: "payment_anomaly",
-            reason: "invoice_mismatch",
-            paymentId: recorded.payment.id,
-            invoiceId: invoice.id,
-            orderId: invoice.orderId,
-          });
+          logPaymentAnomaly(
+            "invoice_mismatch",
+            {
+              paymentId: recorded.payment.id,
+              invoiceId: invoice.id,
+              orderId: invoice.orderId,
+            },
+            requestId,
+          );
           return;
         }
 
         if (revision.status !== "submitted" || !revision.feeRequired) {
-          logger?.warn({
-            event: "payment_anomaly",
-            reason: "revision_fee_not_payable",
-            paymentId: recorded.payment.id,
-            invoiceId: invoice.id,
-            orderId: invoice.orderId,
-            revisionRequestId: revision.id,
-          });
+          logPaymentAnomaly(
+            "revision_fee_not_payable",
+            {
+              paymentId: recorded.payment.id,
+              invoiceId: invoice.id,
+              orderId: invoice.orderId,
+              revisionRequestId: revision.id,
+            },
+            requestId,
+          );
           return;
         }
 
@@ -1551,14 +1580,16 @@ export function createOperations({
           revisionRequestId: revision.id,
         });
         if (applied) {
-          logger?.warn({
-            event: "payment_anomaly",
-            reason: "revision_fee_already_applied",
-            paymentId: recorded.payment.id,
-            invoiceId: invoice.id,
-            orderId: invoice.orderId,
-            revisionRequestId: revision.id,
-          });
+          logPaymentAnomaly(
+            "revision_fee_already_applied",
+            {
+              paymentId: recorded.payment.id,
+              invoiceId: invoice.id,
+              orderId: invoice.orderId,
+              revisionRequestId: revision.id,
+            },
+            requestId,
+          );
           return;
         }
 
@@ -1584,26 +1615,30 @@ export function createOperations({
       if (!recorded.isNew) return;
 
       if (update.currency !== "XTR" || update.totalAmount !== invoice.amountStars) {
-        logger?.warn({
-          event: "payment_anomaly",
-          reason: "invoice_mismatch",
-          paymentId: recorded.payment.id,
-          invoiceId: invoice.id,
-          orderId: invoice.orderId,
-        });
+        logPaymentAnomaly(
+          "invoice_mismatch",
+          {
+            paymentId: recorded.payment.id,
+            invoiceId: invoice.id,
+            orderId: invoice.orderId,
+          },
+          requestId,
+        );
         return;
       }
 
       const order = await scope.orders.get(invoice.orderId);
       if (invoice.purpose === "final_payment") {
         if (!order || order.state !== "awaiting_final_payment") {
-          logger?.warn({
-            event: "payment_anomaly",
-            reason: "order_not_payable",
-            paymentId: recorded.payment.id,
-            invoiceId: invoice.id,
-            orderId: invoice.orderId,
-          });
+          logPaymentAnomaly(
+            "order_not_payable",
+            {
+              paymentId: recorded.payment.id,
+              invoiceId: invoice.id,
+              orderId: invoice.orderId,
+            },
+            requestId,
+          );
           return;
         }
 
@@ -1612,13 +1647,15 @@ export function createOperations({
           purpose: "final_payment",
         });
         if (applied) {
-          logger?.warn({
-            event: "payment_anomaly",
-            reason: "final_payment_already_applied",
-            paymentId: recorded.payment.id,
-            invoiceId: invoice.id,
-            orderId: invoice.orderId,
-          });
+          logPaymentAnomaly(
+            "final_payment_already_applied",
+            {
+              paymentId: recorded.payment.id,
+              invoiceId: invoice.id,
+              orderId: invoice.orderId,
+            },
+            requestId,
+          );
           return;
         }
 
@@ -1646,13 +1683,15 @@ export function createOperations({
       }
 
       if (invoice.purpose !== "deposit" || !isCompleteDraft(order)) {
-        logger?.warn({
-          event: "payment_anomaly",
-          reason: "order_not_payable",
-          paymentId: recorded.payment.id,
-          invoiceId: invoice.id,
-          orderId: invoice.orderId,
-        });
+        logPaymentAnomaly(
+          "order_not_payable",
+          {
+            paymentId: recorded.payment.id,
+            invoiceId: invoice.id,
+            orderId: invoice.orderId,
+          },
+          requestId,
+        );
         return;
       }
 
@@ -1661,13 +1700,15 @@ export function createOperations({
         purpose: "deposit",
       });
       if (applied) {
-        logger?.warn({
-          event: "payment_anomaly",
-          reason: "deposit_already_applied",
-          paymentId: recorded.payment.id,
-          invoiceId: invoice.id,
-          orderId: invoice.orderId,
-        });
+        logPaymentAnomaly(
+          "deposit_already_applied",
+          {
+            paymentId: recorded.payment.id,
+            invoiceId: invoice.id,
+            orderId: invoice.orderId,
+          },
+          requestId,
+        );
         return;
       }
 
@@ -1705,53 +1746,72 @@ export function createOperations({
     });
   }
 
-  async function handleJob(job: { kind: string; payload: unknown }) {
-    if (job.kind === "telegram.send_message") {
-      await gateway.sendMessage(job.payload as OutgoingMessage);
-      return;
-    }
-    if (job.kind === "revision.deadline_due") {
-      const payload = job.payload as { revisionRequestId?: string };
-      if (!payload?.revisionRequestId) {
-        throw new Error("Invalid revision deadline job payload");
-      }
-      await uow.run(async (scope) => {
-        const revisions = availableRevisions(scope);
-        if (!revisions) {
-          throw new DomainError("REVISION_NOT_FOUND", REVISION_REQUEST_NOT_FOUND_MESSAGE);
+  async function handleJob(job: { id?: string; kind: string; payload: unknown }) {
+    const jobId = job.id ?? "unknown";
+    try {
+      if (job.kind === "telegram.send_message") {
+        await gateway.sendMessage(job.payload as OutgoingMessage);
+      } else if (job.kind === "revision.deadline_due") {
+        const payload = job.payload as { revisionRequestId?: string };
+        if (!payload?.revisionRequestId) {
+          throw new Error("Invalid revision deadline job payload");
         }
-        await revisions.markDeadlineMissed(payload.revisionRequestId!);
-      });
-      return;
-    }
-    if (job.kind === "telegram.send_document") {
-      const payload = job.payload as {
-        fileId?: string;
-        fileName?: string;
-        chatId: string;
-        orderId?: string;
-        versionId?: string;
-      };
-      if (typeof payload?.fileId === "string") {
-        await gateway.sendDocument({
-          chatId: payload.chatId,
-          fileId: payload.fileId,
-          fileName: payload.fileName,
+        await uow.run(async (scope) => {
+          const revisions = availableRevisions(scope);
+          if (!revisions) {
+            throw new DomainError("REVISION_NOT_FOUND", REVISION_REQUEST_NOT_FOUND_MESSAGE);
+          }
+          await revisions.markDeadlineMissed(payload.revisionRequestId!);
         });
-        return;
+      } else if (job.kind === "telegram.send_document") {
+        const payload = job.payload as {
+          fileId?: string;
+          fileName?: string;
+          chatId: string;
+          orderId?: string;
+          versionId?: string;
+        };
+        if (typeof payload?.fileId === "string") {
+          await gateway.sendDocument({
+            chatId: payload.chatId,
+            fileId: payload.fileId,
+            fileName: payload.fileName,
+          });
+        } else {
+          await handleSendDocumentJob(
+            payload as { orderId: string; versionId: string; chatId: string },
+          );
+        }
+      } else {
+        throw new Error(`Unsupported job kind: ${job.kind}`);
       }
-      await handleSendDocumentJob(
-        payload as { orderId: string; versionId: string; chatId: string },
-      );
-      return;
+      logger?.info("job_completed", {
+        module: "jobs",
+        operation: "handleJob",
+        jobId,
+        kind: job.kind,
+      });
+    } catch (error) {
+      logger?.error("job_failed", {
+        module: "jobs",
+        operation: "handleJob",
+        jobId,
+        kind: job.kind,
+        error,
+      });
+      throw error;
     }
-    throw new Error(`Unsupported job kind: ${job.kind}`);
   }
 
   return {
-    handleUpdate(update: TelegramUpdate) {
+    handleUpdate(
+      update: TelegramUpdate,
+      context: { requestId?: string } = {},
+    ) {
       if (update.kind === "pre_checkout_query") return handlePreCheckout(update);
-      if (update.kind === "successful_payment") return handleSuccessfulPayment(update);
+      if (update.kind === "successful_payment") {
+        return handleSuccessfulPayment(update, context);
+      }
       return update.kind === "callback_query" ? handleCallback(update) : handleMessage(update);
     },
     requestDepositPayment,
