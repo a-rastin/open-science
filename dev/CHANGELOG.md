@@ -8,6 +8,23 @@ name: CHANGELOG.md
 
 ### Added
 
+- Idempotent successful payment observations for `revision_fee` invoices that deduplicate by
+  Telegram payment charge id so repeated charges return the existing Payment with no new Payment,
+  applied marker, reply, or state change.
+- Revision Fee settlement for a Submitted fee-required Revision Request whose payment matches the
+  stored 100-Star invoice amount in `XTR` and has no applied unrefunded Revision Fee Payment:
+  one transaction records the `revision_fee` Payment with request/Order references, Telegram
+  identifiers, payer Telegram user id, and paid time, marks it applied, and sends a post-commit
+  Persian reply that the fee is recorded and the request awaits Manager confirmation.
+- Unattached Revision Fee Payment recording with anomaly logging for Confirmed, Fulfilled, and
+  Withdrawn requests, `feeRequired` false, mismatched observed amount or currency, and
+  already fee-applied requests, with no Revision Request, Order, or job changes; missing, null, or
+  foreign Revision Request targets and unknown invoice payloads are logged and ignored without a
+  Payment.
+- Paid Revision Fee preservation on withdrawal as recorded and unrefunded for separate Manager
+  refund with charge replay as a no-op, exclusion of refunded fees from applied unrefunded checks
+  so a replacement payment can settle, and rollback of the Payment and applied marker on failure
+  with successful settlement on redelivery.
 - Revision Fee pre-checkout validation for `revision_fee` invoices that approves payment only
   for an existing invoice whose querying Telegram user and chat both belong to the invoice
   Order's Customer, with exact 100-Star amount and stored invoice amount, `XTR` currency, a
