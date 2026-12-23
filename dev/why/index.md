@@ -80,6 +80,8 @@ name: index
 
 ## S
 
+- [scheduling.md](scheduling.md) — UTC-day cleanup anchoring and next-occurrence chaining before cleanup, plus the unused optional logger seam (open)
+
 ## T
 
 - [toolchain.md](toolchain.md) — npm lockfile against DS1's pnpm
