@@ -8,6 +8,13 @@ name: CHANGELOG.md
 
 ### Added
 
+- Final Payment pre-checkout validation approving only an existing invoice whose querying
+  Telegram user and querying chat both belong to the invoice Order's Customer, with exact
+  whole-Star amount, `XTR` currency, an Awaiting Final Payment Order, and no applied unrefunded
+  Final Payment, and rejecting every violation with a Persian reason and no state change.
+- Purpose-specific already-paid pre-checkout rejection naming `تسویه` for Final Payment and
+  `پیش‌پرداخت` for Deposit, while cancelled Orders make their pending Final Payment invoices
+  unpayable and repeated queries stay consistent.
 - Final Payment invoice creation on first upload through a shared Payments `ensureInvoice`
   helper with unique per-Order/purpose storage, frozen Final Payment half in whole Stars,
   `XTR` currency, unique `os:invoice:<invoiceId>` payload, one `createInvoiceLink` call when
