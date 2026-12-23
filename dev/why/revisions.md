@@ -78,3 +78,33 @@ For a new Submitted request with `feeRequired` true, `handleRevisionIntakeMessag
 **Reason:** `ensureInvoice` cannot persist an invoice without a link, and the specification requires the Revision Fee invoice to be ensured in the submission transaction. Committing the request first would briefly create a fee-required Submitted request with no payable invoice and no payment message, forcing the pay action or later confirmation to recover the missing fee artifacts and hiding the Telegram failure from the submission response. Rolling back keeps the request's fee state and invoice linkage consistent and lets the Customer simply resend the request.
 
 **Rejected alternative:** commit the Submitted request, then create the invoice and payment message in a separate transaction or durable job. Rejected because it introduces a recovery state where a fee-required Submitted request has no invoice, and the submission would report success even though the fee payment path failed to materialize.
+
+## Revision Fee pre-checkout enforces the fixed 100-Star fee, not only the stored invoice amount
+
+**Id:** d5c30150-29b0-4115-bdf2-9ea17c69d4c9
+**Type:** decision
+**Status:** active
+**Evidence:** inferred
+**Source:** dev/specs/spec-05.md user stories 28-29 and Implementation Decisions ("Revision Fee pre-checkout and settlement"); dev/tickets/spec-05/ticket-03.md; `src/app/operations/index.ts` (`handlePreCheckout`, `REVISION_FEE_STARS`); tests/tdd/spec-05-ticket-03-test-03.ts; commits 58913af and 70fac27
+**Revisit when:** the Revision Fee amount becomes configurable or per-Order, or pre-checkout stops checking a stored invoice's own amount
+
+For a `revision_fee` invoice, pre-checkout still requires the querying amount to equal the stored invoice amount, then additionally requires both `invoice.amountStars` and `update.totalAmount` to equal `REVISION_FEE_STARS` (100), rejecting with the amount mismatch message when either differs. This is stricter than the Deposit and Final Payment path, which compares the observed amount only to the invoice row.
+
+**Reason:** the Revision Fee is a fixed specification amount, unlike an Order's frozen Deposit or Final Payment quote. A stored `revision_fee` invoice whose amount is not 100 Stars is invalid data, so an observed 50-Star charge matching that row must still be refused before money moves. Pre-checkout remains the last permission gate before Stars leave the Customer.
+
+**Rejected alternative:** rely on the stored invoice amount alone, as Deposit and Final Payment do. Rejected because that would authorize payment of a corrupt or misconfigured Revision Fee invoice instead of preventing the wrong charge.
+
+## Revision Fee pre-checkout eligibility and paid lookup follow the Revision Request
+
+**Id:** bc01682f-07bf-4d0f-913b-cc48e7f162ec
+**Type:** decision
+**Status:** active
+**Evidence:** inferred
+**Source:** dev/specs/spec-05.md user stories 19, 28 and Implementation Decisions ("Revision Fee pre-checkout and settlement", "Submission and fee invoice"); dev/tickets/spec-05/ticket-03.md; `src/app/operations/index.ts` (`handlePreCheckout`, `REVISION_FEE_STALE_MESSAGE`, `REVISION_FEE_NOT_REQUIRED_MESSAGE`, `REVISION_FEE_ALREADY_PAID_MESSAGE`); tests/tdd/spec-05-ticket-03-test-01.ts, tests/tdd/spec-05-ticket-03-test-03.ts, tests/tdd/spec-05-ticket-03-test-04.ts; commits 58913af and 70fac27
+**Revisit when:** a fee-required request can pay outside the Submitted state, a Revision Fee Payment can cover multiple requests, or Order state stops being implied by request state
+
+After the shared invoice, owner, currency, and amount checks, a `revision_fee` pre-checkout resolves the invoice's Revision Request and succeeds only when the request exists on the invoice's Order, has status `submitted`, has `feeRequired` true, and has no applied unrefunded `revision_fee` Payment for that `revisionRequestId`. It returns before the generic Order-state `payable` check used for Deposit and Final Payment. A missing request, or a composition without Revisions support, is rejected as not found; a non-Submitted request is rejected as stale, including Confirmed, Fulfilled, and Withdrawn; `feeRequired: false` gets the free-revision rejection.
+
+**Reason:** the fee belongs to one Revision Request, and only the Submitted request still accepts payment. Editing preserves the request and its invoice, while confirmation, fulfilment, or withdrawal ends its payability even though the Order may still exist in another state; a later request on the same Order owns its own fee. Scoping the applied lookup by `revisionRequestId` prevents an earlier paid fee from blocking a new request, and `findApplied` ignoring refunded payments lets a refunded fee be paid again instead of locking the request out permanently.
+
+**Rejected alternative:** reuse the generic Order-state `payable` gate and Order-and-purpose applied lookup. Rejected because Order state does not distinguish which Revision Request the invoice pays for, so a stale invoice could be approved after its request left Submitted and a fee paid on an earlier request would wrongly block payment for a newer one.

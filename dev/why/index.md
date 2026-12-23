@@ -73,7 +73,7 @@ name: index
 
 ## R
 
-- [revisions.md](revisions.md) — optional Revisions and Manager-chat wiring for earlier Operations harnesses, payload-carried .docx forward jobs bypassing Deliverable release lookup, fee-required fallback when no first delivered Deliverable anchors the window, per-request Revision Fee invoice keying, and submission rollback on invoice-link failure
+- [revisions.md](revisions.md) — optional Revisions and Manager-chat wiring for earlier Operations harnesses, payload-carried .docx forward jobs bypassing Deliverable release lookup, fee-required fallback when no first delivered Deliverable anchors the window, per-request Revision Fee invoice keying, submission rollback on invoice-link failure, fixed 100-Star pre-checkout amount enforcement, and request-scoped pre-checkout eligibility
 
 ## S
 
