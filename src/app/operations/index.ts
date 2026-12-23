@@ -72,6 +72,7 @@ export interface OperationsScope {
       draftOrderId: string | null;
     }): Promise<void>;
     clear?(chatId: string): Promise<void>;
+    clearByDraftOrderId?(orderId: string): Promise<void>;
   };
   orders: Orders;
   payments: Payments;
@@ -486,7 +487,7 @@ export function createOperations({ uow, gateway, clock, idSource, logger }: Oper
     await send(chatId, orderDetailText(order), orderActionsKeyboard(order));
   }
 
-  async function cancelOrder(chatId: string, orderId: string) {
+  async function cancelDraftOrder(chatId: string, orderId: string) {
     const owned = await loadOwnedOrder(chatId, orderId);
     if (!owned) return;
     try {
@@ -506,6 +507,16 @@ export function createOperations({ uow, gateway, clock, idSource, logger }: Oper
       throw error;
     }
     await send(chatId, DRAFT_CANCELLED_MESSAGE);
+  }
+
+  async function cancelOrder(orderId: string) {
+    return uow.run(async (scope) => {
+      const cancelled = await scope.orders.cancel(orderId, "manager");
+      if (scope.conversations.clearByDraftOrderId) {
+        await scope.conversations.clearByDraftOrderId(orderId);
+      }
+      return cancelled;
+    });
   }
 
   async function acceptOrder(orderId: string) {
@@ -642,7 +653,7 @@ export function createOperations({ uow, gateway, clock, idSource, logger }: Oper
       } else if (action === "resume") {
         await resumeOrder(chatId, orderId);
       } else if (action === "cancel") {
-        await cancelOrder(chatId, orderId);
+        await cancelDraftOrder(chatId, orderId);
       } else if (action === "edit") {
         await editTitle(chatId, orderId);
       } else if (action === "deposit") {
@@ -692,10 +703,15 @@ export function createOperations({ uow, gateway, clock, idSource, logger }: Oper
     }
     if (update.currency !== "XTR") return reject(CURRENCY_MESSAGE);
     if (update.totalAmount !== invoice.amountStars) return reject(AMOUNT_MESSAGE);
-    if (!isCompleteDraft(order)) return reject(NOT_PAYABLE_MESSAGE);
+    const payable =
+      invoice.purpose === "deposit"
+        ? isCompleteDraft(order)
+        : invoice.purpose === "final_payment" &&
+          order.state === "awaiting_final_payment";
+    if (!payable) return reject(NOT_PAYABLE_MESSAGE);
 
     const applied = await uow.run((scope) =>
-      scope.payments.findApplied({ orderId: order.id, purpose: "deposit" }),
+      scope.payments.findApplied({ orderId: order.id, purpose: invoice.purpose }),
     );
     if (applied) return reject(ALREADY_PAID_MESSAGE);
 
@@ -788,5 +804,6 @@ export function createOperations({ uow, gateway, clock, idSource, logger }: Oper
     },
     requestDepositPayment,
     acceptOrder,
+    cancelOrder,
   };
 }

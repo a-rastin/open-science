@@ -6,6 +6,7 @@ import {
 import {
   DEGREE_LABELS,
   MAJOR_LABELS,
+  MANAGER_CANCELLABLE_STATES,
   ORDER_STATE_LABELS,
   isOrderOverdue,
   type Order,
@@ -29,7 +30,10 @@ export interface ServerDependencies {
   clock: ServerClock;
   orders?: Orders;
   payments?: Payments;
-  operations?: { acceptOrder(orderId: string): Promise<Order> };
+  operations?: {
+    acceptOrder(orderId: string): Promise<Order>;
+    cancelOrder?(orderId: string): Promise<Order>;
+  };
 }
 
 export interface InjectRequest {
@@ -358,6 +362,13 @@ ${listMarkup}`,
 </form>
 `
         : "";
+    const cancelAction = MANAGER_CANCELLABLE_STATES.includes(order.state)
+      ? `<form method="post" action="/manager/orders/${encodeURIComponent(order.id)}/cancel">
+<input type="hidden" name="csrf_token" value="${escapeHtml(session.csrfToken)}">
+<button type="submit">لغو سفارش</button>
+</form>
+`
+      : "";
     const degree =
       order.degree !== null ? DEGREE_LABELS[order.degree] : "—";
     const major = order.major !== null ? MAJOR_LABELS[order.major] : "—";
@@ -403,7 +414,7 @@ ${listMarkup}`,
 <dt>مهلت</dt><dd>${formatJalali(order.deadlineAt)}</dd>
 <dt>تاریخ لغو</dt><dd>${formatJalali(order.cancelledAt)}</dd>
 </dl>
-${acceptAction}<section>
+${acceptAction}${cancelAction}<section>
 <h2>پرداخت‌ها</h2>
 ${paymentMarkup}
 </section>`,
@@ -525,6 +536,44 @@ ${paymentMarkup}
               }
               return orderDetailPage(session, order, {
                 error: "این عملیات در وضعیت فعلی سفارش مجاز نیست.",
+              });
+            }
+          }
+        }
+
+        if (method === "POST") {
+          const cancelMatch = /^\/manager\/orders\/([^/]+)\/cancel$/.exec(pathname);
+          if (cancelMatch) {
+            const orderId = decodePathPart(cancelMatch[1]);
+            const submittedCsrf = parseForm(request.payload).get("csrf_token") ?? undefined;
+            if (!verifyCsrfToken(session.csrfToken, submittedCsrf)) {
+              return render(
+                400,
+                "درخواست نامعتبر است",
+                "<p>توکن امنیتی درخواست نامعتبر است. لطفاً صفحه را دوباره بارگذاری کنید.</p>",
+              );
+            }
+            if (!operations?.cancelOrder) {
+              return render(404, "یافت نشد", "<p>صفحهٔ درخواستی یافت نشد.</p>");
+            }
+            try {
+              const cancelled = await operations.cancelOrder(orderId);
+              const flash = "سفارش با موفقیت لغو شد.";
+              return redirect(`/manager/orders/${encodeURIComponent(cancelled.id)}`, {
+                "set-cookie": `${FLASH_COOKIE}=${encodeURIComponent(flash)}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=60`,
+              });
+            } catch (error) {
+              const code = (error as { code?: string })?.code;
+              if (code === "ORDER_NOT_FOUND") {
+                return render(404, "سفارش یافت نشد", "<p>سفارش مورد نظر یافت نشد.</p>");
+              }
+              if (code !== "INVALID_STATE_TRANSITION") throw error;
+              const order = orders ? await orders.get(orderId) : null;
+              if (!order) {
+                return render(404, "سفارش یافت نشد", "<p>سفارش مورد نظر یافت نشد.</p>");
+              }
+              return orderDetailPage(session, order, {
+                error: "این سفارش در وضعیت فعلی قابل لغو نیست.",
               });
             }
           }

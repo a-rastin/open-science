@@ -106,6 +106,13 @@ const ACTIVE_ORDER_STATES: readonly OrderState[] = [
   "awaiting_final_payment",
 ];
 
+export const MANAGER_CANCELLABLE_STATES: readonly OrderState[] = [
+  "draft",
+  "awaiting_acceptance",
+  "in_progress",
+  "awaiting_final_payment",
+];
+
 export function isOrderOverdue(order: Order, now: Date): boolean {
   if (order.deadlineMissedAt !== null) return true;
   if (
@@ -123,7 +130,7 @@ export interface Orders {
   updateTitle(orderId: string, title: string): Promise<Order>;
   recordDepositSettled(orderId: string): Promise<Order>;
   accept(orderId: string): Promise<Order>;
-  cancel(orderId: string, actor: "customer"): Promise<Order>;
+  cancel(orderId: string, actor: "customer" | "manager"): Promise<Order>;
   get(orderId: string): Promise<Order | null>;
   list(filter?: OrderListFilter): Promise<Order[]>;
   listForCustomer(customerPhone: string): Promise<Order[]>;
@@ -318,15 +325,19 @@ export function createOrders({ repository, pricing, clock, idSource }: OrdersDep
       return next;
     },
 
-    async cancel(orderId, _actor) {
+    async cancel(orderId, actor) {
       const existing = await repository.getById(orderId);
       if (!existing) {
         throw new DomainError("ORDER_NOT_FOUND", "سفارش یافت نشد.");
       }
-      if (existing.state !== "draft") {
+      const allowed =
+        actor === "customer"
+          ? existing.state === "draft"
+          : MANAGER_CANCELLABLE_STATES.includes(existing.state);
+      if (!allowed) {
         throw new DomainError(
           "INVALID_STATE_TRANSITION",
-          "فقط پیش‌نویس قابل لغو است.",
+          "این عملیات در وضعیت فعلی سفارش مجاز نیست.",
         );
       }
       const now = clock.now();
@@ -336,7 +347,17 @@ export function createOrders({ repository, pricing, clock, idSource }: OrdersDep
         cancelledAt: now,
         updatedAt: now,
       };
-      await repository.update(next);
+      if (repository.updateIfState) {
+        const updated = await repository.updateIfState(next, existing.state);
+        if (!updated) {
+          throw new DomainError(
+            "INVALID_STATE_TRANSITION",
+            "این عملیات در وضعیت فعلی سفارش مجاز نیست.",
+          );
+        }
+      } else {
+        await repository.update(next);
+      }
       return next;
     },
 
