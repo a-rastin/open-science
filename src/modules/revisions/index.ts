@@ -76,8 +76,12 @@ export interface Revisions {
   submit(orderId: string, content: RevisionContentInput): Promise<RevisionRequest>;
   updateContent(id: string, content: RevisionContentInput): Promise<RevisionRequest>;
   withdraw(id: string): Promise<RevisionRequest>;
+  markFeeRequired(id: string): Promise<RevisionRequest>;
+  confirmFree(id: string): Promise<RevisionRequest | null>;
+  confirmFee(id: string): Promise<RevisionRequest>;
   get(id: string): Promise<RevisionRequest | null>;
   findActiveForOrder(orderId: string): Promise<RevisionRequest | null>;
+  listByOrder(orderId: string): Promise<RevisionRequest[]>;
   listForDashboard(): Promise<RevisionRequest[]>;
 }
 
@@ -96,6 +100,8 @@ const REVISION_NOT_EDITABLE_MESSAGE =
 const ORDER_NOT_DELIVERED_MESSAGE = "درخواست بازنگری فقط برای سفارش تحویل‌شده امکان‌پذیر است.";
 const ORDER_NOT_FOUND_MESSAGE = "سفارش یافت نشد.";
 const REVISION_NOT_FOUND_MESSAGE = "درخواست بازنگری یافت نشد.";
+const REVISION_NOT_CONFIRMABLE_MESSAGE =
+  "این درخواست بازنگری در وضعیت فعلی قابل تأیید نیست.";
 
 interface NormalizedContent {
   text: string | null;
@@ -305,12 +311,92 @@ export function createRevisions({
       return updated;
     },
 
+    async markFeeRequired(id) {
+      const existing = await repository.getById(id);
+      if (!existing) {
+        throw new DomainError("REVISION_NOT_FOUND", REVISION_NOT_FOUND_MESSAGE);
+      }
+      if (existing.status !== "submitted") {
+        throw new DomainError("REVISION_NOT_EDITABLE", REVISION_NOT_CONFIRMABLE_MESSAGE);
+      }
+      if (existing.feeRequired) return existing;
+      const now = clock.now();
+      const next: RevisionRequest = {
+        ...existing,
+        feeRequired: true,
+        updatedAt: now,
+      };
+      const saved = await repository.updateIfStatus(next, "submitted");
+      if (!saved) {
+        throw new DomainError("REVISION_NOT_EDITABLE", REVISION_NOT_CONFIRMABLE_MESSAGE);
+      }
+      return next;
+    },
+
+    async confirmFree(id) {
+      const existing = await repository.getById(id);
+      if (!existing) {
+        throw new DomainError("REVISION_NOT_FOUND", REVISION_NOT_FOUND_MESSAGE);
+      }
+      if (existing.status !== "submitted") {
+        throw new DomainError("REVISION_NOT_EDITABLE", REVISION_NOT_CONFIRMABLE_MESSAGE);
+      }
+      if (existing.feeRequired) return null;
+      const now = clock.now();
+      if (await feeRequiredAt(existing.orderId, now)) return null;
+      await ensureEntitlement(existing.orderId, now);
+      const spent = await repository.spendEntitlement(existing.orderId, now);
+      if (!spent) return null;
+      const confirmed: RevisionRequest = {
+        ...existing,
+        status: "confirmed",
+        chargeKind: "free",
+        confirmedAt: now,
+        turnaroundDeadlineAt: new Date(now.getTime() + REVISION_TURNAROUND_MS),
+        updatedAt: now,
+      };
+      const saved = await repository.updateIfStatus(confirmed, "submitted");
+      if (!saved) {
+        throw new DomainError("REVISION_NOT_EDITABLE", REVISION_NOT_CONFIRMABLE_MESSAGE);
+      }
+      return confirmed;
+    },
+
+    async confirmFee(id) {
+      const existing = await repository.getById(id);
+      if (!existing) {
+        throw new DomainError("REVISION_NOT_FOUND", REVISION_NOT_FOUND_MESSAGE);
+      }
+      if (existing.status !== "submitted") {
+        throw new DomainError("REVISION_NOT_EDITABLE", REVISION_NOT_CONFIRMABLE_MESSAGE);
+      }
+      const now = clock.now();
+      const confirmed: RevisionRequest = {
+        ...existing,
+        status: "confirmed",
+        feeRequired: true,
+        chargeKind: "fee",
+        confirmedAt: now,
+        turnaroundDeadlineAt: new Date(now.getTime() + REVISION_TURNAROUND_MS),
+        updatedAt: now,
+      };
+      const saved = await repository.updateIfStatus(confirmed, "submitted");
+      if (!saved) {
+        throw new DomainError("REVISION_NOT_EDITABLE", REVISION_NOT_CONFIRMABLE_MESSAGE);
+      }
+      return confirmed;
+    },
+
     get(id) {
       return repository.getById(id);
     },
 
     findActiveForOrder(orderId) {
       return repository.findActiveForOrder(orderId);
+    },
+
+    listByOrder(orderId) {
+      return repository.listByOrder(orderId);
     },
 
     async listForDashboard() {

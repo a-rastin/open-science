@@ -24,6 +24,7 @@ import {
   type Orders,
 } from "../modules/ordering/index";
 import type { Payment, Payments } from "../modules/payments/index";
+import type { RevisionRequest, Revisions } from "../modules/revisions/index";
 import {
   MAX_PACKAGE_BYTES,
   cleanupStaleTempFiles,
@@ -47,9 +48,11 @@ export interface ServerDependencies {
   orders?: Orders;
   payments?: Payments;
   deliverables?: Deliverables;
+  revisions?: Revisions;
   operations?: {
     acceptOrder(orderId: string): Promise<Order>;
     cancelOrder?(orderId: string): Promise<Order>;
+    confirmRevision?(revisionId: string): Promise<unknown>;
     uploadDeliverable?(
       orderId: string,
       ref: TelegramFileRef,
@@ -131,6 +134,18 @@ const PAYMENT_PURPOSE_LABELS: Record<Payment["purpose"], string> = {
   deposit: "پیش‌پرداخت",
   final_payment: "تسویه نهایی",
   revision_fee: "هزینهٔ بازنگری",
+};
+
+const REVISION_STATUS_LABELS: Record<RevisionRequest["status"], string> = {
+  submitted: "ثبت‌شده",
+  confirmed: "تأییدشده",
+  fulfilled: "انجام‌شده",
+  withdrawn: "پس‌گرفته‌شده",
+};
+
+const REVISION_CHARGE_LABELS: Record<NonNullable<RevisionRequest["chargeKind"]>, string> = {
+  free: "رایگان",
+  fee: "هزینه",
 };
 
 function toPersianDigits(value: number): string {
@@ -343,6 +358,7 @@ export function createServer({
   orders,
   payments,
   deliverables,
+  revisions,
   operations,
 }: ServerDependencies) {
   cleanupStaleTempFiles(config.tempDir);
@@ -501,6 +517,7 @@ ${listMarkup}`,
     } = {},
   ): Promise<InjectResponse> {
     const orderPayments = await orderPaymentRows(order.id);
+    const orderRevisions = revisions ? await revisions.listByOrder(order.id) : [];
     const overdue = isOrderOverdue(order, clock.now())
       ? '<p class="overdue">مهلت گذشته</p>'
       : "";
@@ -557,6 +574,43 @@ ${listMarkup}`,
             )
             .join("\n")}</ul>`
         : "<p>پرداختی ثبت نشده است.</p>";
+    const revisionMarkup =
+      orderRevisions.length > 0
+        ? `<ul>${orderRevisions
+            .map((request) => {
+              const contentParts: string[] = [];
+              if (request.contentText !== null) {
+                contentParts.push(
+                  `<p>متن درخواست بازنگری: ${escapeHtml(request.contentText)}</p>`,
+                );
+              }
+              if (request.docxFileName !== null) {
+                contentParts.push(
+                  `<p>فایل docx: ${escapeHtml(request.docxFileName)} — ${toPersianDigits(request.docxFileSize ?? 0)} بایت</p>`,
+                );
+              }
+              const chargeLabel = request.chargeKind
+                ? REVISION_CHARGE_LABELS[request.chargeKind]
+                : "—";
+              const confirmForm =
+                request.status === "submitted"
+                  ? `<form method="post" action="/manager/revisions/${encodeURIComponent(request.id)}/confirm">
+<input type="hidden" name="csrf_token" value="${escapeHtml(session.csrfToken)}">
+<button type="submit">تأیید درخواست بازنگری</button>
+</form>`
+                  : "";
+              return `<li>
+<span>وضعیت بازنگری: ${REVISION_STATUS_LABELS[request.status]}</span>
+<span>نوع هزینه: ${chargeLabel}</span>
+<span>زمان ثبت: ${formatJalali(request.createdAt)}</span>
+<span>زمان تأیید: ${formatJalali(request.confirmedAt)}</span>
+<span>مهلت بازنگری: ${formatJalali(request.turnaroundDeadlineAt)}</span>
+${contentParts.join("\n")}
+${confirmForm}
+</li>`;
+            })
+            .join("\n")}</ul>`
+        : "<p>درخواست بازنگری ثبت نشده است.</p>";
     return dashboard(
       session,
       "جزئیات سفارش",
@@ -582,8 +636,59 @@ ${listMarkup}`,
 ${acceptAction}${cancelAction}${uploadAction}<section>
 <h2>پرداخت‌ها</h2>
 ${paymentMarkup}
+</section>
+<section>
+<h2>درخواست‌های بازنگری</h2>
+${revisionMarkup}
 </section>`,
       options.status ?? 200,
+    );
+  }
+
+  async function revisionsQueuePage(
+    session: { csrfToken: string },
+    flash: string | undefined,
+  ): Promise<InjectResponse> {
+    const requests = revisions ? await revisions.listForDashboard() : [];
+    const flashBlock = flash
+      ? `<p class="flash">${escapeHtml(flash)}</p>\n`
+      : "";
+    const items = await Promise.all(
+      requests.map(async (request) => {
+        const order = orders ? await orders.get(request.orderId) : null;
+        const indicators: string[] = [];
+        if (request.contentText !== null) indicators.push("متن");
+        if (request.docxFileName !== null) {
+          indicators.push(`docx: ${escapeHtml(request.docxFileName)}`);
+        }
+        const contentIndicator =
+          indicators.length > 0 ? indicators.join("، ") : "—";
+        const feeState = request.feeRequired ? "هزینه" : "رایگان";
+        const confirmForm =
+          request.status === "submitted"
+            ? `<form method="post" action="/manager/revisions/${encodeURIComponent(request.id)}/confirm">
+<input type="hidden" name="csrf_token" value="${escapeHtml(session.csrfToken)}">
+<button type="submit">تأیید درخواست بازنگری</button>
+</form>`
+            : "";
+        return `<li>
+<a href="/manager/orders/${encodeURIComponent(request.orderId)}">${escapeHtml(order?.title ?? request.orderId)}</a>
+<span>وضعیت: ${REVISION_STATUS_LABELS[request.status]}</span>
+<span>محتوا: ${contentIndicator}</span>
+<span>وضعیت هزینهٔ بازنگری: ${feeState}</span>
+<span>زمان ثبت: ${formatJalali(request.createdAt)}</span>
+<span>مهلت بازنگری: ${formatJalali(request.turnaroundDeadlineAt)}</span>
+${confirmForm}
+</li>`;
+      }),
+    );
+    const listMarkup =
+      items.length > 0 ? `<ul>${items.join("\n")}</ul>` : "<p>درخواست بازنگری وجود ندارد.</p>";
+    return dashboard(
+      session,
+      "درخواست‌های بازنگری",
+      `${flashBlock}<nav><a href="/manager/orders">سفارش‌ها</a></nav>
+${listMarkup}`,
     );
   }
 
@@ -781,6 +886,10 @@ ${paymentMarkup}
           return ordersListPage(session, filter);
         }
 
+        if (method === "GET" && pathname === "/manager/revisions") {
+          return revisionsQueuePage(session, flashFromCookies(cookies));
+        }
+
         if (method === "GET") {
           const detailMatch = /^\/manager\/orders\/([^/]+)$/.exec(pathname);
           if (detailMatch) {
@@ -800,6 +909,56 @@ ${paymentMarkup}
           if (uploadMatch) {
             const orderId = decodePathPart(uploadMatch[1]);
             return uploadDeliverableRoute(session, orderId, request);
+          }
+        }
+
+        if (method === "POST") {
+          const confirmMatch = /^\/manager\/revisions\/([^/]+)\/confirm$/.exec(pathname);
+          if (confirmMatch) {
+            const revisionId = decodePathPart(confirmMatch[1]);
+            const submittedCsrf = parseForm(request.payload).get("csrf_token") ?? undefined;
+            if (!verifyCsrfToken(session.csrfToken, submittedCsrf)) {
+              return render(
+                400,
+                "درخواست نامعتبر است",
+                "<p>توکن امنیتی درخواست نامعتبر است. لطفاً صفحه را دوباره بارگذاری کنید.</p>",
+              );
+            }
+            if (!operations?.confirmRevision) {
+              return render(404, "یافت نشد", "<p>صفحهٔ درخواستی یافت نشد.</p>");
+            }
+            try {
+              await operations.confirmRevision(revisionId);
+              const flash = "درخواست بازنگری با موفقیت تأیید شد.";
+              return redirect("/manager/revisions", {
+                "set-cookie": `${FLASH_COOKIE}=${encodeURIComponent(flash)}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=60`,
+              });
+            } catch (error) {
+              const code = (error as { code?: string })?.code;
+              if (code === "REVISION_NOT_FOUND") {
+                return render(
+                  404,
+                  "درخواست بازنگری یافت نشد",
+                  "<p>درخواست بازنگری یافت نشد.</p>",
+                );
+              }
+              if (
+                code === "REVISION_FEE_UNPAID" ||
+                code === "REVISION_NOT_EDITABLE" ||
+                code === "INVALID_STATE_TRANSITION"
+              ) {
+                const message =
+                  error instanceof Error
+                    ? error.message
+                    : "این درخواست بازنگری در وضعیت فعلی قابل تأیید نیست.";
+                return render(
+                  409,
+                  "تأیید بازنگری ناممکن است",
+                  `<p data-error-code="${escapeHtml(code)}">${escapeHtml(message)}</p>`,
+                );
+              }
+              throw error;
+            }
           }
         }
 

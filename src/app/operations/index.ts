@@ -186,6 +186,10 @@ const REVISION_FEE_STALE_MESSAGE =
 const REVISION_FEE_RECORDED_MESSAGE =
   "هزینهٔ بازنگری شما ثبت شد و درخواست در انتظار تأیید مدیر است.";
 const REVISION_REQUEST_NOT_FOUND_MESSAGE = "درخواست بازنگری یافت نشد.";
+const REVISION_NOT_CONFIRMABLE_MESSAGE =
+  "این درخواست بازنگری در وضعیت فعلی قابل تأیید نیست.";
+const REVISION_FEE_UNPAID_MESSAGE =
+  "هزینهٔ بازنگری این درخواست پرداخت نشده است؛ لطفاً پس از پرداخت مشتری دوباره تلاش کنید.";
 const REVISION_EDIT_LABEL = "ویرایش درخواست بازنگری";
 const REVISION_WITHDRAW_LABEL = "پس گرفتن درخواست";
 const REVISION_REQUEST_LABEL = "درخواست بازنگری";
@@ -974,6 +978,71 @@ export function createOperations({
     await uow.run((scope) => scope.orders.markDeadlineMissed(orderId));
   }
 
+  async function confirmRevision(revisionId: string) {
+    let unpaid = false;
+    const confirmed = await uow.run(async (scope) => {
+      const revisions = availableRevisions(scope);
+      if (!revisions) {
+        throw new DomainError("REVISION_NOT_FOUND", REVISION_REQUEST_NOT_FOUND_MESSAGE);
+      }
+      const existing = await revisions.get(revisionId);
+      if (!existing) {
+        throw new DomainError("REVISION_NOT_FOUND", REVISION_REQUEST_NOT_FOUND_MESSAGE);
+      }
+      if (existing.status !== "submitted") {
+        throw new DomainError("REVISION_NOT_EDITABLE", REVISION_NOT_CONFIRMABLE_MESSAGE);
+      }
+
+      const free = await revisions.confirmFree(revisionId);
+      if (free) {
+        await scope.orders.enterRevision(existing.orderId);
+        await scope.scheduler.schedule({
+          kind: "revision.deadline_due",
+          dedupeKey: `revision:${free.id}:deadline`,
+          runAt: free.turnaroundDeadlineAt!,
+          payload: { revisionRequestId: free.id },
+          maxAttempts: 5,
+          backoffMs: 60_000,
+        });
+        return free;
+      }
+
+      const feeRequest = await revisions.markFeeRequired(revisionId);
+      const invoice = await ensureRevisionFeeInvoice(scope, feeRequest);
+      const applied = await scope.payments.findApplied({
+        orderId: feeRequest.orderId,
+        purpose: "revision_fee",
+        revisionRequestId: feeRequest.id,
+      });
+      if (!applied) {
+        const order = await scope.orders.get(feeRequest.orderId);
+        const chatId =
+          order && scope.customers.findChatByPhone
+            ? await scope.customers.findChatByPhone(order.customerPhone)
+            : null;
+        await scheduleRevisionFeePayment(scope, chatId ?? "", invoice);
+        unpaid = true;
+        return null;
+      }
+
+      const paid = await revisions.confirmFee(revisionId);
+      await scope.orders.enterRevision(feeRequest.orderId);
+      await scope.scheduler.schedule({
+        kind: "revision.deadline_due",
+        dedupeKey: `revision:${paid.id}:deadline`,
+        runAt: paid.turnaroundDeadlineAt!,
+        payload: { revisionRequestId: paid.id },
+        maxAttempts: 5,
+        backoffMs: 60_000,
+      });
+      return paid;
+    });
+    if (unpaid) {
+      throw new DomainError("REVISION_FEE_UNPAID", REVISION_FEE_UNPAID_MESSAGE);
+    }
+    return confirmed!;
+  }
+
   async function uploadDeliverable(
     orderId: string,
     ref: TelegramFileRef,
@@ -1630,6 +1699,7 @@ export function createOperations({
     acceptOrder,
     uploadDeliverable,
     cancelOrder,
+    confirmRevision,
     handleDeadlineDue,
     handleJob,
   };

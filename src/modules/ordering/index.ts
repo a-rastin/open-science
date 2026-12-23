@@ -132,6 +132,7 @@ export interface Orders {
   accept(orderId: string): Promise<Order>;
   attachReadyDeliverable(orderId: string): Promise<Order>;
   recordFinalPayment(orderId: string): Promise<Order>;
+  enterRevision(orderId: string): Promise<Order>;
   cancel(orderId: string, actor: "customer" | "manager"): Promise<Order>;
   markDeadlineMissed(orderId: string): Promise<void>;
   get(orderId: string): Promise<Order | null>;
@@ -378,6 +379,36 @@ export function createOrders({ repository, pricing, clock, idSource }: OrdersDep
       };
       if (repository.updateIfState) {
         const updated = await repository.updateIfState(next, "awaiting_final_payment");
+        if (!updated) {
+          throw new DomainError(
+            "INVALID_STATE_TRANSITION",
+            "این عملیات در وضعیت فعلی سفارش مجاز نیست.",
+          );
+        }
+      } else {
+        await repository.update(next);
+      }
+      return next;
+    },
+
+    async enterRevision(orderId) {
+      const existing = await repository.getById(orderId);
+      if (!existing) {
+        throw new DomainError("ORDER_NOT_FOUND", "سفارش یافت نشد.");
+      }
+      if (existing.state !== "delivered") {
+        throw new DomainError(
+          "INVALID_STATE_TRANSITION",
+          "این عملیات در وضعیت فعلی سفارش مجاز نیست.",
+        );
+      }
+      const next: Order = {
+        ...existing,
+        state: "in_revision",
+        updatedAt: clock.now(),
+      };
+      if (repository.updateIfState) {
+        const updated = await repository.updateIfState(next, "delivered");
         if (!updated) {
           throw new DomainError(
             "INVALID_STATE_TRANSITION",
