@@ -3,6 +3,7 @@ import {
   DomainError,
   MAJOR_LABELS,
   MAJORS_BY_DEGREE,
+  ORDER_STATE_LABELS,
   type Degree,
   type Major,
   type Order,
@@ -65,7 +66,12 @@ export interface OperationsScope {
   };
   conversations: {
     get(chatId: string): Promise<Conversation | null>;
-    save(conversation: { chatId: string; step: string; draftOrderId: string }): Promise<void>;
+    save(conversation: {
+      chatId: string;
+      step: string | null;
+      draftOrderId: string | null;
+    }): Promise<void>;
+    clear?(chatId: string): Promise<void>;
   };
   orders: Orders;
   payments: Payments;
@@ -90,6 +96,21 @@ export interface OperationsDependencies {
   idSource: { next(): string };
   logger?: { warn(...args: unknown[]): void };
 }
+
+const MENU_TEXT = [
+  "منوی اصلی:",
+  "فروشگاه",
+  "سفارش‌های من",
+  "پشتیبانی",
+  "اطلاعات کاربری",
+].join("\n");
+
+const SUPPORT_TEXT = "برای ارتباط با پشتیبانی پیام بدهید.";
+const ACCOUNT_INFO_TEXT = "اطلاعات کاربری شما در دسترس است.";
+const ORDER_NOT_ACCESSIBLE_MESSAGE = "این سفارش یافت نشد یا به حساب شما تعلق ندارد.";
+const STALE_CALLBACK_MESSAGE = "این عملیات در وضعیت فعلی سفارش مجاز نیست.";
+const DRAFT_CANCELLED_MESSAGE = "پیش‌نویس سفارش شما لغو شد.";
+const NO_ORDERS_MESSAGE = "هنوز سفارشی ندارید.";
 
 const SHOP_TEXT = [
   "فروشگاه",
@@ -124,6 +145,17 @@ function toPersianDigits(value: number): string {
 
 function isDomainError(error: unknown, code: string): boolean {
   return error instanceof Error && (error as { code?: string }).code === code;
+}
+
+function mainMenuKeyboard(): ReplyMarkup {
+  return {
+    inline_keyboard: [
+      [{ text: "فروشگاه", callback_data: "menu:shop" }],
+      [{ text: "سفارش‌های من", callback_data: "menu:orders" }],
+      [{ text: "پشتیبانی", callback_data: "menu:support" }],
+      [{ text: "اطلاعات کاربری", callback_data: "menu:info" }],
+    ],
+  };
 }
 
 function declarationKeyboard(): ReplyMarkup {
@@ -168,6 +200,36 @@ function quoteText(order: Order): string {
   ].join("\n");
 }
 
+function orderDetailText(order: Order): string {
+  const lines = [
+    "جزئیات سفارش:",
+    `وضعیت: ${ORDER_STATE_LABELS[order.state]}`,
+  ];
+  if (order.title !== null) lines.push(`عنوان: ${order.title}`);
+  if (order.university !== null) lines.push(`دانشگاه: ${order.university}`);
+  if (order.degree !== null) lines.push(`مقطع تحصیلی: ${DEGREE_LABELS[order.degree]}`);
+  if (order.major !== null) lines.push(`رشتهٔ تحصیلی: ${MAJOR_LABELS[order.major]}`);
+  if (typeof order.rush === "boolean") {
+    lines.push(`زمان تحویل: ${order.rush ? "عجله دارم" : "عادی"}`);
+  }
+  if (order.totalStars !== null && order.depositStars !== null && order.finalPaymentStars !== null) {
+    lines.push(`مبلغ کل: ${toPersianDigits(order.totalStars)} ستاره`);
+    lines.push(`پیش‌پرداخت: ${toPersianDigits(order.depositStars)} ستاره`);
+    lines.push(`تسویه نهایی: ${toPersianDigits(order.finalPaymentStars)} ستاره`);
+  }
+  return lines.join("\n");
+}
+
+function orderActionsKeyboard(order: Order): ReplyMarkup | undefined {
+  if (order.state !== "draft") return undefined;
+  return {
+    inline_keyboard: [
+      [{ text: "ادامهٔ سفارش", callback_data: `order:resume:${order.id}` }],
+      [{ text: "لغو پیش‌نویس", callback_data: `order:cancel:${order.id}` }],
+    ],
+  };
+}
+
 function isCompleteDraft(
   order: Order | null,
 ): order is Order & {
@@ -204,6 +266,11 @@ export function createOperations({ uow, gateway, clock, idSource, logger }: Oper
   async function askDegree(chatId: string, draftOrderId: string) {
     await uow.run((scope) => scope.conversations.save({ chatId, step: "degree", draftOrderId }));
     await send(chatId, DEGREE_PROMPT, degreeKeyboard());
+  }
+
+  async function askMajor(chatId: string, draftOrderId: string, degree: Degree) {
+    await uow.run((scope) => scope.conversations.save({ chatId, step: "major", draftOrderId }));
+    await send(chatId, MAJOR_PROMPT, majorKeyboard(degree));
   }
 
   async function askTitle(chatId: string, draftOrderId: string) {
@@ -273,8 +340,7 @@ export function createOperations({ uow, gateway, clock, idSource, logger }: Oper
       return;
     }
 
-    await uow.run((scope) => scope.conversations.save({ chatId, step: "major", draftOrderId }));
-    await send(chatId, MAJOR_PROMPT, majorKeyboard(updated.degree as Degree));
+    await askMajor(chatId, draftOrderId, updated.degree as Degree);
   }
 
   async function chooseMajor(chatId: string, draftOrderId: string, major: string) {
@@ -349,13 +415,108 @@ export function createOperations({ uow, gateway, clock, idSource, logger }: Oper
     await requestDepositPayment(chatId);
   }
 
+  async function sendShop(chatId: string) {
+    await uow.run((scope) => scope.customers.requireByChat(chatId));
+    await send(chatId, SHOP_TEXT, declarationKeyboard());
+  }
+
+  async function showOrders(chatId: string) {
+    const customer = await uow.run((scope) => scope.customers.requireByChat(chatId));
+    const orders = await uow.run((scope) => scope.orders.listForCustomer(customer.phone));
+    if (orders.length === 0) {
+      await send(chatId, NO_ORDERS_MESSAGE);
+      return;
+    }
+    const lines = ["سفارش‌های شما:"];
+    const buttons: TelegramButton[][] = [];
+    for (const order of orders) {
+      const label = `${order.title ?? "سفارش بدون عنوان"} — ${ORDER_STATE_LABELS[order.state]}`;
+      lines.push(`- ${label}`);
+      buttons.push([
+        { text: label, callback_data: `order:view:${order.id}` },
+      ]);
+    }
+    await send(chatId, lines.join("\n"), { inline_keyboard: buttons });
+  }
+
+  async function loadOwnedOrder(
+    chatId: string,
+    orderId: string,
+  ): Promise<{ customerPhone: string; order: Order } | null> {
+    const customer = await uow.run((scope) => scope.customers.requireByChat(chatId));
+    const order = await uow.run((scope) => scope.orders.get(orderId));
+    if (!order || order.customerPhone !== customer.phone) {
+      await send(chatId, ORDER_NOT_ACCESSIBLE_MESSAGE);
+      return null;
+    }
+    return { customerPhone: customer.phone, order };
+  }
+
+  async function showOrderDetail(chatId: string, orderId: string) {
+    const owned = await loadOwnedOrder(chatId, orderId);
+    if (!owned) return;
+    const actions = orderActionsKeyboard(owned.order);
+    if (actions) {
+      await send(chatId, orderDetailText(owned.order), actions);
+    } else {
+      await send(chatId, orderDetailText(owned.order));
+    }
+  }
+
+  async function resumeOrder(chatId: string, orderId: string) {
+    const owned = await loadOwnedOrder(chatId, orderId);
+    if (!owned) return;
+    if (owned.order.state !== "draft") {
+      await send(chatId, STALE_CALLBACK_MESSAGE);
+      return;
+    }
+    const order = owned.order;
+    if (order.university === null) return askUniversity(chatId, order.id);
+    if (order.degree === null) return askDegree(chatId, order.id);
+    if (order.major === null) return askMajor(chatId, order.id, order.degree);
+    if (order.title === null) return askTitle(chatId, order.id);
+    if (typeof order.rush !== "boolean") return askRush(chatId, order.id);
+    await send(chatId, orderDetailText(order), orderActionsKeyboard(order));
+  }
+
+  async function cancelOrder(chatId: string, orderId: string) {
+    const owned = await loadOwnedOrder(chatId, orderId);
+    if (!owned) return;
+    try {
+      await uow.run(async (scope) => {
+        await scope.orders.cancel(orderId, "customer");
+        if (scope.conversations.clear) {
+          await scope.conversations.clear(chatId);
+        } else {
+          await scope.conversations.save({ chatId, step: null, draftOrderId: null });
+        }
+      });
+    } catch (error) {
+      if (isDomainError(error, "INVALID_STATE_TRANSITION")) {
+        await send(chatId, STALE_CALLBACK_MESSAGE);
+        return;
+      }
+      throw error;
+    }
+    await send(chatId, DRAFT_CANCELLED_MESSAGE);
+  }
+
   async function handleMessage(update: TelegramUpdate) {
     const chatId = update.chatId;
     const text = (update.text ?? "").trim();
 
+    if (text === "/start") {
+      await send(chatId, MENU_TEXT, mainMenuKeyboard());
+      return;
+    }
+
+    if (text === "سفارش‌های من") {
+      await showOrders(chatId);
+      return;
+    }
+
     if (text === "فروشگاه") {
-      await uow.run((scope) => scope.customers.requireByChat(chatId));
-      await send(chatId, SHOP_TEXT, declarationKeyboard());
+      await sendShop(chatId);
       return;
     }
 
@@ -375,10 +536,36 @@ export function createOperations({ uow, gateway, clock, idSource, logger }: Oper
 
   async function handleCallback(update: TelegramUpdate) {
     const chatId = update.chatId;
-    const [kind, value = ""] = (update.data ?? "").split(":");
+    const [kind, ...rest] = (update.data ?? "").split(":");
+    const value = rest.join(":");
 
     if (kind === "decl") {
       await acceptDeclaration(chatId);
+      return;
+    }
+
+    if (kind === "menu") {
+      if (value === "shop") {
+        await sendShop(chatId);
+      } else if (value === "orders") {
+        await showOrders(chatId);
+      } else if (value === "support") {
+        await send(chatId, SUPPORT_TEXT);
+      } else {
+        await send(chatId, ACCOUNT_INFO_TEXT);
+      }
+      return;
+    }
+
+    if (kind === "order") {
+      const [action, orderId = ""] = value.split(":");
+      if (action === "view") {
+        await showOrderDetail(chatId, orderId);
+      } else if (action === "resume") {
+        await resumeOrder(chatId, orderId);
+      } else if (action === "cancel") {
+        await cancelOrder(chatId, orderId);
+      }
       return;
     }
 

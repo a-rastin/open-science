@@ -36,6 +36,16 @@ export const MAJORS_BY_DEGREE: Record<Degree, readonly Major[]> = {
   clinical_specialty_doctorate: ["internal_medicine", "general_surgery"],
 };
 
+export const ORDER_STATE_LABELS: Record<OrderState, string> = {
+  draft: "پیش‌نویس",
+  awaiting_acceptance: "در انتظار تأیید مدیر",
+  in_progress: "در حال نگارش",
+  awaiting_final_payment: "در انتظار تسویه",
+  delivered: "تحویل‌شده",
+  in_revision: "در حال بازنگری",
+  cancelled: "لغوشده",
+};
+
 export class DomainError extends Error {
   readonly code: string;
 
@@ -87,6 +97,7 @@ export interface Orders {
   createDraft(customerPhone: string): Promise<Order>;
   updateDraft(orderId: string, patch: DraftPatch): Promise<Order>;
   recordDepositSettled(orderId: string): Promise<Order>;
+  cancel(orderId: string, actor: "customer"): Promise<Order>;
   get(orderId: string): Promise<Order | null>;
   listForCustomer(customerPhone: string): Promise<Order[]>;
   findActiveForCustomer(customerPhone: string): Promise<Order | null>;
@@ -218,6 +229,28 @@ export function createOrders({ repository, pricing, clock, idSource }: OrdersDep
         ...existing,
         state: "awaiting_acceptance",
         updatedAt: clock.now(),
+      };
+      await repository.update(next);
+      return next;
+    },
+
+    async cancel(orderId, _actor) {
+      const existing = await repository.getById(orderId);
+      if (!existing) {
+        throw new DomainError("ORDER_NOT_FOUND", "سفارش یافت نشد.");
+      }
+      if (existing.state !== "draft") {
+        throw new DomainError(
+          "INVALID_STATE_TRANSITION",
+          "فقط پیش‌نویس قابل لغو است.",
+        );
+      }
+      const now = clock.now();
+      const next: Order = {
+        ...existing,
+        state: "cancelled",
+        cancelledAt: now,
+        updatedAt: now,
       };
       await repository.update(next);
       return next;
