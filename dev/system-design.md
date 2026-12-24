@@ -15,7 +15,7 @@ session, accepted ADRs, glossary, system architecture, then this design. This do
 single-process application on one VPS, the Manager dashboard, the Telegram surface, all business
 modules, PostgreSQL persistence, Telegram file references, scheduled jobs, and deployment.
 
-Out of scope for version 1: additional services or Services beyond Proposal Writing, multiple
+Out of scope for version 1: Services beyond Thesis Proposal Writing, multiple
 Managers or roles, password login, automatic cancellation or refunds, Manager Telegram event
 notifications, customer self-service deletion, analytics/exports, MCP servers, a frontend build
 toolchain, high availability, and automated PostgreSQL integration tests.
@@ -24,26 +24,29 @@ toolchain, high availability, and automated PostgreSQL integration tests.
 
 | # | Decision | Consequence |
 |---|----------|-------------|
-| DS1 | **TypeScript (strict) on Node.js 24 LTS, pnpm, Vitest**; one package, one application. | Build to `dist/` with `tsc`; tests run with Vitest; no separate frontend build. |
+| DS1 | **TypeScript (strict) on Node.js 24 LTS, npm, Vitest**; one package, one application. | Build to `dist/` with `tsc`; tests run with Vitest; no separate frontend build. |
 | DS2 | **Fastify** serves the Telegram webhook and Manager dashboard on one internal port behind Caddy. | Use `@fastify/cookie`, `@fastify/formbody`, `@fastify/multipart`; pino logging; `app.inject` in tests. |
 | DS3 | **PostgreSQL 17 + Drizzle ORM + drizzle-kit** with SQL migrations checked into the repository. | Drizzle schema is the source of SQL DDL; migrations run as a release step, not automatically per request. |
 | DS4 | **Thin fetch-based Telegram Gateway adapter**, no Telegram framework. | Only the Bot API methods listed in §2.4 are implemented; production and fake adapters satisfy one interface. |
 | DS5 | **Server-rendered Persian HTML** dashboard from the same process, plain typed template functions and ordinary form POSTs. | No SPA, no client-side state; Persian RTL CSS in one shared layout; HTML escaping at render time. |
 | DS6 | **One-time login link through the Manager's Telegram chat, then opaque session cookie**; hashed tokens in PostgreSQL. | Single-use, short-lived challenges; revocable sessions; HttpOnly/Secure/SameSite cookie; CSRF token on POSTs. |
 | DS7 | **Docker Compose on one VPS: `app`, `db` (PostgreSQL), `caddy` (automatic TLS)**. | One command to bring the stack up; named volumes for PostgreSQL and Caddy state; app not published directly to the host. |
-| DS8 | **Revision Window = 30 × 24 hours** from the first released Deliverable. | Same 24-hour-period arithmetic as Deadlines and revision turnaround; simple deterministic tests. |
+| DS8 | **Revision Window = 30 × 24 hours** from the first confirmed Customer handoff. | Same 24-hour-period arithmetic as Deadlines and revision turnaround; simple deterministic tests. |
 | DS9 | **Revision Fee is paid before Manager confirmation**: freeze and invoice at the first chargeable submission or confirmation attempt. Confirmation requires an applied, unrefunded Payment. | No unpaid revision work; Manager sees a blocked confirmation with a Persian reason until payment is recorded. |
 | DS10 | **Ready notice is sent immediately when the Manager uploads the Deliverable** (Order enters Awaiting Final Payment), even before the Deadline. | The ready message carries the Final Payment action; Deadline misses only flag overdue visibility, never delay the notice. |
-| DS11 | **Draft is continued or cancelled by the Customer; no automatic expiry.** | Abandoned Drafts keep occupying the Active Order slot until the Customer cancels them or the Manager cancels them; no expiry job. |
+| DS11 | **Only the Manager cancels Orders**, including Drafts. No automatic expiry. | Customers resume a Draft or contact support to request cancellation. |
 | DS12 | **Refund is an explicit Manager action per Payment**; cancellation and refund are separate; refund does not change lifecycle state. | One full Stars refund per Payment, recorded on the same Payment; cancellation alone refunds nothing. |
 | DS13 | **No Manager Telegram event notifications**; the dashboard is the Manager's inbox. Only login challenges, revision `.docx` forwards, and configured customer messages use the bot. | No job kinds for Manager alerts; Manager checks Orders and Revision Requests in the dashboard. |
 | DS14 | **Tests use in-memory fakes only** (repositories, Telegram Gateway, Clock, ID/one-time-code source); no PGLite or PostgreSQL integration tests in v1. | Domain modules and orchestration are tested at their interfaces with deterministic adapters; SQL adapter correctness relies on Drizzle migrations, constraints, and deployment smoke checks. |
-| DS15 | **In Revision does not occupy the Customer's Active Order slot** (user decision; glossary and architecture amended). | Active Order = Draft, Awaiting Acceptance, In Progress, or Awaiting Final Payment. A revision-confirmed Order may coexist with a new Active Order. |
+| DS15 | **In Revision does not occupy the Customer's Active Order slot** (user decision; glossary and architecture amended). | Active Order = Draft, Awaiting Acceptance, In Progress, Awaiting Final Payment, or Awaiting Delivery. A revision-confirmed Order may coexist with a new Active Order. |
 | DS16 | **Validation with Zod; zip package listing with `yauzl`; pino structured logs with redaction.** | One validation vocabulary for bot input, dashboard forms, webhook payloads, and config; package bytes are never extracted. |
 | DS17 | **Star amounts are integers; timestamps are UTC `timestamptz`; Persian display uses `Asia/Tehran` and Jalali calendar.** | No floating money; time-dependent rules use the injected Clock; renderer formats numbers and dates in Persian. |
 | DS18 | **Manager-published prices** (requirement 15, [architecture D8](system-architecture.md#22-governing-decisions)). Pricing locks a single current-version row and retains every complete list. | Each distinct save wins at commit. A form ID distinguishes retries from new saves. The dashboard pages through history. |
 | DS19 | **Bind the first complete quote, not the preview.** Store the offer ID and version in the conversation. Freeze a Revision Fee separately. | Customers choose again only when a displayed total changes. Payments never consults live prices. |
 | DS20 | **Queue invoice creation with the frozen obligation.** The Telegram adapter supplies release-verified per-invoice XTR limits. | No Telegram round trip under pricing locks. A failed link request can resume without repricing. |
+| DS21 | **Five fixed Degrees, free-text Major.** Pricing uses named columns and immutable history. | Paused selections keep their last enabled rates. Another Degree requires a migration. |
+| DS22 | **First confirmed send, not settlement, completes delivery.** Use Telegram message time. | The initial slot stays occupied and the applied Final Payment cannot be refunded until handoff. Revision delivery never occupies a slot. |
+| DS23 | **Recover the same version.** Show exhausted sends on the dashboard. | The Manager can retry or restore an identical ZIP by digest. No Manager bot alert. |
 
 Content still pinned by specifications: the exact Persian declaration wording shown before
 `متن را خوانده و مفاد آن را می‌پذیرم` (requirements do not quote it), dashboard copy, and
@@ -131,8 +134,8 @@ interface TransactionScope {
   transaction. Throwing rolls everything back. Calls are not nested; each application operation
   opens at most one `run`.
 - State changes that must be atomic happen in one operation scope: Payment recording + Order
-  transition + applied marker + job enqueue; Deliverable version registration + Order transition +
-  Revision fulfilment; Revision confirmation + entitlement spend + Order transition + deadline
+  transition + applied marker + job enqueue; Deliverable registration + readiness or delivery job;
+  confirmed send + lifecycle completion + job completion; Revision confirmation + entitlement spend + Order transition + deadline
   job; Order acceptance + Deadline job; cancellation; conversation state update + Order update.
 - External Telegram calls are not made while holding a database transaction except
   `answerPreCheckoutQuery` (which Telegram time-boxes and which changes no state) and the
@@ -151,7 +154,7 @@ under that lock, inserts the next complete version and advances the pointer in t
 Allocate the version from the locked pointer, not a timestamp. A rolled-back save changes neither
 history nor the pointer. Publication never locks Orders or Revision Requests.
 
-For a binding decision, lock the affected conversation, Order and Revision Request as applicable
+For Draft creation, Degree selection, Quote binding or fee assessment, lock the affected conversation, Order and Revision Request as applicable
 in that order, then take `FOR SHARE` on the pointer. Read the immutable list by the returned
 version in a subsequent statement and hold the lock through commit. Concurrent decisions may
 share the lock; a save either precedes the decision or waits for it. Ordinary previews need only
@@ -186,12 +189,13 @@ Persian flash message. Guard failures render the same page with the mapped Persi
    extracting.
 3. Relay the file to `TELEGRAM_DELIVERY_CHAT_ID` with `sendDocument` and obtain the Telegram
    document reference.
-4. In one transaction: register the Deliverable version and advance/complete the owning lifecycle
-   (In Progress → Awaiting Final Payment, replace while Awaiting Final Payment, or fulfil In
-   Revision → Delivered).
-5. Enqueue customer delivery/ready jobs in that transaction; in `finally`, delete the temp file
-   whether any step failed. A failure before the transaction leaves at most an unreferenced
-   message in the private destination chat; no metadata points to it and the Manager can retry.
+4. Lock the Order and recheck the expected state and, for a Revision, request ID. Reject a
+   stale upload, including a replacement racing a committed Final Payment. Register the next
+   version and its SHA-256 digest (computed during upload). For initial readiness, queue
+   invoicing; for a replacement before payment, retain the invoice. For a Confirmed request,
+   queue delivery of this version without completing the Revision.
+5. Commit before dispatch. Always delete the temporary file in `finally`. If registration
+   failed after relay, the private message alone carries no delivery or payment rights.
 
 Package uploads are serialized (one in flight per process) to bound temporary disk use.
 
@@ -238,6 +242,7 @@ interface TelegramGateway {
 interface TelegramDocumentRef {
   chatId: string;
   messageId: number;
+  sentAt: Date; // returned Message.date, Unix seconds converted to UTC
   fileId: string;
   fileUniqueId: string;
   fileName?: string;
@@ -283,6 +288,11 @@ and application operations through the same seams callers use:
   parity and XTR limits, zero surcharge, stale forms versus retries, and failed saves. Cover both
   choices after a changed offer, unrelated publications, resumed Drafts, first fee assessment
   on either path, and invoice retries after a price change or missing pointer.
+- Exercise all five Degrees, independent equal bases, blank and overlong Major, stale buttons,
+  pause before and after selection, switching away and re-enabling with changed totals.
+- Drive settlement and both handoffs through the same operations as production. Simulate a
+  lost response, restart after send, duplicate completion, failed restore, retry and a later
+  Active Order. Assert the exact slot, evidence, entitlement, refund guard and job outcomes.
 - Package validation runs against small fixture zips created in tests; the relay is faked through
   the Gateway seam.
 - SQL adapters remain thin Drizzle translations with no automated database integration suite in
@@ -376,11 +386,11 @@ states yield `INVALID_STATE_TRANSITION`):
 
 | From | Action / actor | Guard | To | Effects |
 |------|----------------|-------|----|---------|
-| — | Create Draft / Customer | Verified chat; no Active Order for phone | Draft | Record `declaration_accepted_at`; bind conversation to draft; Active Order slot occupied |
+| — | Create Draft / Customer | Verified chat; declaration accepted; no Active Order for phone; at least one enabled Degree | Draft | Record `declaration_accepted_at`; bind conversation to draft; Active Order slot occupied |
 | Draft | Update draft details / Customer | State Draft | Draft | Before quoting, validate University, Degree, Major and Title; show both options |
 | Draft | Choose standard or Rush / Customer | Complete details, current offer for this unquoted Draft | Draft | Compare both totals (§7); refresh changed options or freeze choice, quote and source version and queue Deposit invoicing atomically |
 | Draft | Update Title / Customer | State Draft | Draft | Title change only |
-| Draft | Cancel / Customer or Manager | State Draft | Cancelled | Slot freed; conversation cleared |
+| Draft | Cancel / Manager | State Draft | Cancelled | Slot freed; conversation cleared |
 | Draft | Record Deposit settled / operation | Draft complete + quote; applied Deposit Payment exists | Awaiting Acceptance | Title remains editable; slot stays occupied |
 | Awaiting Acceptance | Update Title / Customer | State Awaiting Acceptance | Awaiting Acceptance | Title change only |
 | Awaiting Acceptance | Accept / Manager | State Awaiting Acceptance | In Progress | Set `accepted_at`, `deadline_at = accepted_at + (rush ? 3 : 7) × 24h`; schedule `order.deadline_due`; Title locks |
@@ -388,31 +398,33 @@ states yield `INVALID_STATE_TRANSITION`):
 | In Progress | Register Deliverable version / Manager | State In Progress; package valid & relayed | Awaiting Final Payment | Set `ready_at`; queue Final Payment invoicing to send the ready notice with its payment action |
 | In Progress | Cancel / Manager | State In Progress | Cancelled | Slot freed; pending invoice becomes unpayable (pre-checkout rejects) |
 | Awaiting Final Payment | Register replacement Deliverable version / Manager | State Awaiting Final Payment; package valid & relayed | Awaiting Final Payment | Append new unreleased version; no extra ready notice; delivery sends latest version |
-| Awaiting Final Payment | Record Final Payment / operation | Applied Final Payment exists | Delivered | Mark current unreleased version delivered (starts Revision Window anchor); enqueue package delivery; slot freed |
+| Awaiting Final Payment | Record Final Payment / operation | Applied Final Payment exists | Awaiting Delivery | Pin latest version and queue send; keep slot; no new invoice |
+| Awaiting Delivery | Confirm first send / job | Telegram success for pinned version and Customer chat | Delivered | Record handoff, start Revision Window and release slot together |
 | Awaiting Final Payment | Cancel / Manager | State Awaiting Final Payment | Cancelled | Slot freed |
 | Delivered | Enter Revision / operation | Confirmed Revision Request; fee rules satisfied | In Revision | Does not occupy Active Order slot; schedule revision deadline job |
-| In Revision | Complete Revision via new Deliverable version / Manager | State In Revision; package valid & relayed; Confirmed Revision Request exists | Delivered | Mark request Fulfilled; mark new version delivered (window unchanged); enqueue new package delivery |
+| In Revision | Register revised package / Manager | Confirmed request without a version; valid relay | In Revision | Append version linked to request and queue its send; request stays Confirmed |
+| In Revision | Confirm revised send / job | Telegram success for that version and Customer chat | Delivered | Record handoff and fulfil request; preserve original window and any other Order's slot |
 | Cancelled | — | Terminal | — | No further transition |
 
 Rules:
 
 - **Active Order slot**: one Order per Customer in {Draft, Awaiting Acceptance, In Progress,
-  Awaiting Final Payment}. Delivered, In Revision, and Cancelled do not occupy it (DS15). Enforced
+  Awaiting Final Payment, Awaiting Delivery}. Delivered, In Revision, and Cancelled do not occupy it (DS15). Enforced
   by the module guard and a partial unique index.
 - **Title**: required before Deposit is payable; editable only in Draft and Awaiting Acceptance;
   immutable from In Progress onward (manager acceptance is the lock point).
-- **Draft completion**: University (non-empty, ≤ 200 chars), Degree code, Major code valid for
-  Degree, Title (non-empty, ≤ 500 chars), and explicit Rush choice are required before the quote
+- **Draft completion**: University and Major (each nonempty after trimming, ≤ 200 Unicode
+  code points), saved Degree, Title (nonempty, ≤ 500 characters) and explicit Rush choice are required before the Quote
   exists and before Deposit can be paid. Once quoted, only Title is editable;
   resuming shows the frozen split. Cancellation frees the slot even for an incomplete Draft.
-- **Deadline**: fixed at acceptance and never recomputed; a due job marks `deadline_missed_at` if
-  the Order is still In Progress or Awaiting Final Payment at `deadline_at`. Overdue is visible
-  in the dashboard and never auto-cancels, auto-refunds, or changes state. Dashboard also computes
-  overdue from `deadline_at < now`.
-- **Cancellation**: Customer may cancel only Draft (before Deposit); Manager may additionally
-  cancel Awaiting Acceptance, In Progress, and Awaiting Final Payment. Delivered, In Revision, and
-  Cancelled cannot be cancelled; an In Revision Order must move forward by delivering a new
-  version.
+- **Degree selection**: Orders checks a new selection against Pricing under §2.2, not the
+  keyboard. Only a saved selection survives disabling. Switching to another enabled Degree
+  forfeits the old selection, clears the offer and retains University, Major and Title.
+  Reject stale or disabled choices without changing the Draft. Resume at the next missing answer.
+- **Deadline** measures first valid readiness, not payment or handoff. Never reset `ready_at`
+  on replacement. Record a miss even if the due job runs late (§7).
+- **Cancellation**: only the Manager may cancel Draft, Awaiting Acceptance, In Progress or
+  Awaiting Final Payment. Serialize with settlement on the Order. Reject all other states.
 
 ### 4.2 Revision lifecycle and Free Revision Entitlement
 
@@ -420,8 +432,7 @@ Revision Request states: Submitted, Confirmed, Fulfilled, Withdrawn. At most one
 (Submitted or Confirmed) request per Order (partial unique index). The Order must be Delivered to
 submit.
 
-- **First Deliverable time**: earliest `deliverables.delivered_at` for the Order (the version
-  released to the Customer when the Order reached Delivered). The Revision Window ends exactly
+- **First Deliverable time**: `delivered_at` of the initial Customer handoff (§8.1). The Revision Window ends exactly
   30 × 24 hours after it and is never extended by later Deliverables.
 - **Entitlement**: one free Revision per Order, stored by Revisions as
   `order_revision_entitlements.free_revision_spent_at`. It is spent atomically only when a
@@ -450,12 +461,10 @@ submit.
   - On a valid path: set status Confirmed, `confirmed_at`, `charge_kind` (`free`/`fee`),
     `turnaround_deadline_at = confirmed_at + 4 × 24h`; set Order Delivered → In Revision;
     schedule `revision.deadline_due`.
-- **Fulfil** (operation with Manager's new Deliverable upload): Confirmed → Fulfilled with
-  `fulfilled_at`; register the new Deliverable version (version = previous max + 1) with
-  `revision_request_id`, mark it delivered, set Order In Revision → Delivered, enqueue sending the
-  new package.
+- **Fulfil** only on confirmed send (§8.1). Set `fulfilled_at` to the recorded handoff time,
+  mark the linked request Fulfilled and return its Order to Delivered in the same commit.
 - **Turnaround**: fixed 4 × 24 hours from confirmation. A due job marks
-  `revision_requests.deadline_missed_at` if still Confirmed at deadline; visible in dashboard,
+  `revision_requests.deadline_missed_at` under §7; visible in dashboard,
   no automatic action.
 - Only Submitted requests are editable/withdrawable; Confirmed/Fulfilled/Withdrawn are immutable
   except Fulfilled transition. Customer may submit another request after Withdrawn or Fulfilled
@@ -488,8 +497,8 @@ submit.
   changes nothing. When the target still accepts the purpose (same rules as pre-checkout, checked
   inside the transaction), apply it in one transaction:
   - deposit → Orders Draft → Awaiting Acceptance; mark payment applied;
-  - final_payment → Orders Awaiting Final Payment → Delivered; mark current unreleased
-    Deliverable delivered; enqueue package send; mark payment applied;
+  - final_payment → lock the Order, pin its latest unreleased version, mark Payment applied,
+    move to Awaiting Delivery and queue that version in one commit;
   - revision_fee → link payment to the Submitted Revision Request; mark applied; reply that the
     fee is recorded and the request awaits Manager confirmation.
   When the target no longer accepts the purpose (state changed, cancelled, already settled), the
@@ -499,7 +508,9 @@ submit.
   still recorded as a Payment for the invoice's Order/purpose so money is not lost, application
   is skipped (`applied_at` null), and the anomaly is logged for Manager refund. An observation
   whose payload matches no invoice is logged and ignored (no Order exists to attach it to).
-- **Refund**: Manager action on a Payment with `refunded_at IS NULL`. Call
+- **Refund**: Manager action on a Payment with `refunded_at IS NULL`. Lock the target Order
+  and reject refund of its applied Final Payment while Awaiting Delivery, including after
+  exhausted retries. This guard does not prevent refund of an unapplied duplicate. Otherwise call
   `refundStarPayment(telegram_user_id, telegram_payment_charge_id)`; on success set
   `refunded_at`. Only full refund is possible (Telegram API semantics). Refunded applied payments
   no longer satisfy payment gates (for example a refunded Revision Fee makes confirmation require
@@ -519,13 +530,14 @@ interface.
 | `customers` (Customer Registry) | `phone_e164` PK, `created_at` | Phone matches E.164 check; one phone is one Customer (ADR-001). |
 | `customer_chat_bindings` (Customer Registry) | `chat_id` PK, `telegram_user_id`, `phone_e164` FK, `verified_at` | One chat binds one Customer; index on `phone_e164`. |
 | `telegram_updates` (Telegram Surface) | `update_id` PK, `received_at`, `processed_at` nullable | Deduplicates Telegram retries; processed only with durable handling. |
-| `price_versions` (Pricing) | `version` bigint PK, `professional_base`, `clinical_base`, `rush_surcharge`, `revision_fee`, `published_at`, `manager_chat_id`, `form_id` unique | Append only. Four non-null integer amounts with §7 parity and sign checks. Only seed version 1 has null actor and form ID; otherwise both required. |
+| `price_versions` (Pricing) | `version` bigint PK, five `<prefix>_base` integers and five `<prefix>_enabled` booleans (§6.1), `rush_surcharge`, `revision_fee`, `published_at`, `manager_chat_id`, `form_id` unique | Append only. Require all twelve values for expanded lists, including disabled rates (§7). Preserve legacy rows (§11.3). Seed and migration publications have no Manager or form; Manager saves require both. |
 | `price_current` (Pricing) | `singleton` boolean PK CHECK (singleton), `version` non-null FK to price_versions | Exactly one seeded row; runtime may update the pointer, never insert or delete it. |
-| `bot_conversations` (Telegram Surface) | `chat_id` PK, `step`, `offer_id` UUID and `offer_version` FK to price_versions (both nullable), `draft_order_id` nullable, `revision_request_id` nullable, `updated_at` | Offer fields both present only for a pending choice bound to this chat and Draft; invalidate on Degree change or exit. Step from fixed set; survives restart; business state remains in owning modules. |
-| `orders` (Ordering) | `id` PK, `customer_phone` FK, `service`, `state`, `declaration_accepted_at`, `university`/`degree`/`major`/`title`/`rush` nullable in Draft, `quote_version` FK to price_versions, `total_stars`/`deposit_stars`/`final_payment_stars`, `accepted_at`, `deadline_at`, `ready_at`, `deadline_missed_at`, `cancelled_at`, `created_at`, `updated_at` | State in {draft, awaiting_acceptance, in_progress, awaiting_final_payment, delivered, in_revision, cancelled}; Rush, version and three amounts all absent or all present; only Draft and Cancelled may lack a complete quote; `total_stars = deposit_stars + final_payment_stars`, `deposit_stars = final_payment_stars`, all > 0; Major valid for Degree; partial unique index on `customer_phone` where state in {draft, awaiting_acceptance, in_progress, awaiting_final_payment}; `deadline_at` required after acceptance; service fixed to `proposal_writing`. |
+| `bot_conversations` (Telegram Surface) | `chat_id` PK, `step`, nullable `offer_id` UUID, `offer_degree`, `offer_version` FK to price_versions, `draft_order_id` nullable, `revision_request_id` nullable, `updated_at` | Offer fields all present only for a pending choice bound to this chat and Draft; invalidate on Degree change or exit. Step from fixed set; survives restart; business state remains in owning modules. |
+| `orders` (Ordering) | `id` PK, `customer_phone` FK, `service`, `state`, `declaration_accepted_at`, `university`/`degree`/`major`/`title`/`rush` nullable in Draft, `quote_version` FK to price_versions, `total_stars`/`deposit_stars`/`final_payment_stars`, `accepted_at`, `deadline_at`, `ready_at`, `deadline_missed_at`, `cancelled_at`, `created_at`, `updated_at` | State in {draft, awaiting_acceptance, in_progress, awaiting_final_payment, awaiting_delivery, delivered, in_revision, cancelled}; Rush, version and three amounts all absent or all present; only Draft and Cancelled may lack a complete quote; `total_stars = deposit_stars + final_payment_stars`, `deposit_stars = final_payment_stars`, all > 0; Major is trimmed free text (§4.1); partial unique index on `customer_phone` where state in {draft, awaiting_acceptance, in_progress, awaiting_final_payment, awaiting_delivery}; `deadline_at` required after acceptance; service fixed to `proposal_writing`. |
 | `invoices` (Payments) | `id` PK, `order_id` FK, `revision_request_id` FK nullable, `purpose`, `amount_stars`, `payload` unique, `telegram_invoice_link`, `created_at` | Purpose in {deposit, final_payment, revision_fee}; `revision_request_id` set iff purpose revision_fee; one invoice per (order_id, purpose) for deposit/final_payment and per revision_request_id for revision_fee (partial unique indexes); amount > 0; payload unique. |
 | `payments` (Payments) | `id` PK, `order_id` FK, `revision_request_id` FK nullable, `purpose`, `amount_stars`, `telegram_payment_charge_id` unique, `provider_payment_charge_id`, `telegram_user_id`, `paid_at`, `applied_at` nullable, `refunded_at` nullable, `created_at` | Charge id unique (idempotency); amount > 0; revision_request_id set iff purpose revision_fee; partial unique on (order_id, purpose) where applied_at not null and refunded_at is null and purpose in deposit/final_payment; partial unique on revision_request_id where applied_at not null and refunded_at is null and purpose revision_fee; unapplied/extra payments allowed; refund recorded only on the same row. |
-| `deliverables` (Deliverables) | `id` PK, `order_id` FK, `version` int, `revision_request_id` FK nullable, `file_name`, `telegram_chat_id`, `telegram_message_id`, `telegram_file_id`, `telegram_file_unique_id`, `file_size_bytes`, `uploaded_at`, `delivered_at` nullable | Versions append-only; unique(order_id, version); unique(revision_request_id) where not null; version ≥ 1; package entries validated before insert; `delivered_at` set only when released (final payment or revision fulfilment); first Deliverable time = min(`delivered_at`). |
+| `deliverables` (Deliverables) | `id` PK, `order_id` FK, `version` int, `revision_request_id` FK nullable, `file_name`, `telegram_chat_id`, `telegram_message_id`, `telegram_file_id`, `telegram_file_unique_id`, `file_size_bytes`, `uploaded_at`, `zip_sha256`, nullable `sent_chat_id`, `sent_message_id`, `delivered_at` | Versions append-only; unique(order_id, version); unique(revision_request_id) where not null; version ≥ 1; package entries validated before insert. Require digest for new uploads. Set all three send fields together once on Customer handoff, never from private relay. First handoff is the sent version without a Revision Request. |
+| `deliverable_restores` (Deliverables) | `id` PK, `deliverable_id` FK, replacement Telegram reference, `restored_at`, Manager chat ID | Append only after digest match. Latest committed restoration supplies the reference; retain original evidence. |
 | `revision_requests` (Revisions) | `id` PK, `order_id` FK, `status`, `content_text` nullable, `docx_file_id`/`docx_file_unique_id`/`docx_file_name`/`docx_file_size` nullable, `docx_updated_at` nullable, `fee_required` boolean, `fee_stars`, `fee_version` FK to price_versions, `charge_kind` nullable (`free`/`fee`), `confirmed_at`, `fulfilled_at`, `withdrawn_at`, `turnaround_deadline_at`, `deadline_missed_at`, `created_at`, `updated_at` | Positive fee and version both required when fee_required, both null otherwise; immutable once assessed. Status in {submitted, confirmed, fulfilled, withdrawn}; at least content_text or docx_file_id; partial unique on order_id where status in {submitted, confirmed}; Confirmed requires confirmed_at and turnaround_deadline_at; Fulfilled requires fulfilled_at; Withdrawn requires withdrawn_at; charge_kind set at confirmation. |
 | `order_revision_entitlements` (Revisions) | `order_id` PK FK, `free_revision_spent_at` nullable, `created_at` | At most one free spend per Order; set conditionally (`WHERE free_revision_spent_at IS NULL`). |
 | `manager_login_challenges` (Manager Authentication) | `id` PK, `token_hash` unique, `created_at`, `expires_at`, `used_at` nullable | Single-use and short-lived; raw token never stored. |
@@ -544,36 +556,37 @@ business records are append-oriented (Deliverables, Payments) or state-guarded.
 
 | Dimension | Stored code | Persian label | Notes |
 |-----------|-------------|---------------|-------|
-| Service | `proposal_writing` | نگارش پروپوزال | Only Service in v1. |
-| Degree | `professional_doctorate` | دکتری حرفه‌ای | Uses `professional_base`. |
-| Degree | `clinical_specialty_doctorate` | دکتری تخصصی بالینی | Uses `clinical_base`. |
-| Major | `medicine` | پزشکی | Only for professional_doctorate. |
-| Major | `dentistry` | دندان پزشکی | Only for professional_doctorate. |
-| Major | `pharmacy` | داروسازی | Only for professional_doctorate. |
-| Major | `internal_medicine` | بیماری‌های داخلی | Only for clinical_specialty_doctorate. |
-| Major | `general_surgery` | جراحی عمومی | Only for clinical_specialty_doctorate. |
+| Service | `proposal_writing` | نگارش پروپوزال پایان‌نامه | Only Service in v1. |
+| Degree | `clinical_subspecialty_doctorate` | دکتری فوق تخصصی بالینی | `subspecialty`: 1,000 Stars |
+| Degree | `clinical_specialty_doctorate` | دکتری تخصصی بالینی | `clinical`: 900 Stars |
+| Degree | `professional_doctorate` | دکتری حرفه‌ای | `professional`: 800 Stars |
+| Degree | `phd` | PhD | `phd`: 800 Stars |
+| Degree | `masters` | کارشناسی ارشد | `masters`: 700 Stars |
+
+Notes give the column prefix and fresh-install Base Price. All five start enabled.
+Major has no catalogue. The two 800-Star entries are independent.
 
 Order state labels shown to Customers/Manager: پیش‌نویس, در انتظار تأیید مدیر, در حال نگارش,
-در انتظار تسویه, تحویل‌شده, در حال بازنگری, لغوشده. Revision status labels: ثبت‌شده, تأییدشده,
+در انتظار تسویه, در انتظار تحویل, تحویل‌شده, در حال بازنگری, لغوشده. Revision status labels: ثبت‌شده, تأییدشده,
 انجام‌شده, پس‌گرفته‌شده.
 
 ### 6.2 Initial prices and rule owners
 
 | Rule | Value / rule | Owner | Source |
 |------|--------------|-------|--------|
-| Base price | Initially 800 Stars (دکتری حرفه‌ای), 1000 Stars (دکتری تخصصی بالینی) | Pricing | Flows 6, 15 |
+| Base Price | Five independent amounts and switches (§6.1) | Pricing | Flows 3, 6, 15 |
 | Rush Order | Initially +150 Stars and 3-day Deadline instead of 7 | Pricing (surcharge), Orders (Deadline) | Flows 7, 15 |
 | Deposit / Final Payment | Each exactly half the total, whole Stars | Pricing | Requirement flow 8, glossary |
 | Revision Fee | Initially 100 Stars | Pricing supplies rate; Revisions freezes it | Flows 14, 15 |
-| Revision Window | 30 × 24 hours after first released Deliverable; never extended | Revisions (+ Deliverables query) | Requirement flow 11, DS8 |
+| Revision Window | 30 × 24 hours after first confirmed Customer handoff; never extended | Revisions (+ Deliverables query) | Requirement flow 11, DS8 |
 | Free Revision Entitlement | One per Order; spent at Manager confirmation inside the window; not at submission | Revisions | Glossary, requirement flow 11 |
 | Revision turnaround | 4 × 24 hours from confirmation | Revisions | Requirement flow 13 |
-| Active Order slot | States Draft, Awaiting Acceptance, In Progress, Awaiting Final Payment | Orders | DS15, glossary |
+| Active Order slot | States Draft, Awaiting Acceptance, In Progress, Awaiting Final Payment, Awaiting Delivery | Orders | DS15, glossary |
 | Title edit boundary | Editable through Awaiting Acceptance; locked at acceptance | Orders | Requirement flow 5 |
 | Ready notice | Immediate when Deliverable becomes ready; text `پروپوزال شما آماده است!` | Notifications | Requirement flow 9, DS10 |
 | Revision Fee timing | Assess at chargeable submission or first chargeable confirmation attempt; confirmation requires settled payment | Revisions + Payments | DS9 |
 | Refund | Explicit Manager action per Payment; full amount; recorded on same Payment; no automatic refund | Payments | DS12 |
-| Draft | Manual continue/cancel; no expiry | Orders | DS11 |
+| Draft | Customer resumes; Manager cancels; no expiry | Orders | DS11 |
 
 ### 6.3 Original reasoning for design-level decisions
 
@@ -591,8 +604,8 @@ Order state labels shown to Customers/Manager: پیش‌نویس, در انتظ�
   same confirmation gate that spends the free entitlement.
 - **Ready notice immediately** lets the Customer pay as soon as the package exists instead of
   waiting for the Deadline; Deadline timers still flag overdue work.
-- **No Draft expiry** avoids surprise loss of intake and extra jobs; the Customer (and Manager)
-  can cancel a Draft to free the slot.
+- **No Draft expiry** preserves intake during pauses. Manager-only cancellation means an
+  abandoned Draft blocks a new Order until the Manager intervenes.
 - **Explicit refunds** keep irreversible Telegram refunds under Manager judgment; cancellation and
   money movement stay separate facts.
 - **In Revision excluded from the slot** (DS15) avoids deadlocking confirmation when a Customer
@@ -603,10 +616,10 @@ Order state labels shown to Customers/Manager: پیش‌نویس, در انتظ�
 
 ## 7. Calculations
 
-All formulas are evaluated with the injected Clock and integer arithmetic; no floating Stars or
-locale-dependent parsing.
+Use integer arithmetic for Stars and elapsed time. Read “now” from the injected Clock and
+handoff time from the Telegram receipt (§8.1). Never parse amounts using locale defaults.
 
-**Publication.** Pricing requires both Degree bases to be positive even integers, the Rush
+**Publication.** Pricing requires all five Base Prices, including disabled ones, to be positive even integers, the Rush
 surcharge to be a nonnegative even integer and the Revision Fee to be a positive integer
 (odd is valid). Reject overflow before storing or adding amounts. For **each** Degree, calculate
 `standard = base` and `rushTotal = base + rushSurcharge`. Check both halves of each option
@@ -614,11 +627,21 @@ and the entire fee against the Telegram adapter's supported inclusive XTR invoic
 The cap applies to each payment, not the Order total or the surcharge alone. Reject the
 whole list on any failure. The Manager cannot change timing, split or entitlement rules.
 
-**Binding.** Pricing reconstructs the displayed pair from the offer version and the Draft's
-Degree. Compare both totals with the locked current pair, not version IDs. If either differs,
-return the refreshed pair, even if the selected option did not change. Otherwise freeze
-`total = rush ? rushTotal : standard`, `deposit = finalPayment = total / 2` and the **current**
-version. A zero surcharge still requires an explicit choice: the flag determines the Deadline.
+**Applicable version.** With the current pointer locked, use its version for an enabled
+Degree. For a saved, now disabled selection, take the highest version at or below that pointer
+where its flag was true. Read **both** base and surcharge from that row. Never combine versions.
+If history is missing, return `PRICING_UNAVAILABLE`. This lookup grants no right to select a
+disabled Degree. Revision Fees always use the current list at assessment.
+
+**Binding.** Reconstruct the displayed pair from the conversation's immutable source version
+and Degree. Compare both totals with the applicable pair. If either differs, replace the offer
+and require another choice, even if the selected amount matches. Otherwise freeze
+`total = rush ? rushTotal : standard`, `deposit = finalPayment = total / 2` and the applicable
+version. A version change alone is harmless. Zero surcharge still requires an explicit choice.
+
+For example, disable PhD after a publication at 800 + 150. A Draft with PhD saved still sees
+800 and 950 even if the new surcharge is 200. Re-enable at 800 + 200 and that unquoted Draft
+must show 800 and 1,000 again. An existing Quote never changes.
 
 For example, changing the professional base from 800 to 900 with a 150 surcharge leaves an
 already quoted Rush Order at 950 (475 + 475). A pending choice must show 900 and 1,050 again.
@@ -630,12 +653,13 @@ a newly chargeable request freezes 125 even for the older Order.
 - Revision Window end: `windowEnd = firstDeliverableAt + 30 × 24 × 60 × 60 × 1000 ms`; free
   eligibility requires `now <= windowEnd` (the exact boundary instant is inside the window).
 - Revision turnaround Deadline: `revisionDeadline = confirmedAt + 4 × 24 × 60 × 60 × 1000 ms`.
-- First Deliverable time: minimum `delivered_at` among Deliverable versions of the Order; later
-  versions never update it.
-- Overdue visibility: an Order is overdue when `now > deadline_at` and its state is In Progress
-  or Awaiting Final Payment; a Revision Request is overdue when `now > turnaround_deadline_at`
-  and status is Confirmed. Due jobs persist the missed flag at the due instant; the dashboard also
-  derives current overdue from the Clock.
+- First Deliverable time is the Telegram message time recorded for the initial handoff.
+  Neither a resend nor a revised version can change it.
+- Initial work is currently overdue only while In Progress and `now > deadline_at`. A Revision
+  is overdue while Confirmed and `now > turnaround_deadline_at`. Compare first readiness or
+  fulfilment to the respective deadline for historical misses. Equality is on time. Due jobs
+  recheck after the inclusive instant and persist misses even after late completion; skip
+  Orders cancelled before the Deadline. Dashboard visibility does not wait for a job.
 - Phone normalization: trim, remove spaces and hyphens, require leading `+`, check
   `^\+[1-9]\d{7,14}$`; stored as `phone_e164`.
 - Display formatting: Stars and counts use Persian digits (`Intl.NumberFormat("fa-IR")`); dates
@@ -652,17 +676,43 @@ queue, and one in-process worker executes it.
 |------|---------|------------|--------------|
 | `invoice.ensure` | Ensure link and enqueue payment message (§4.3); try immediately after commit | `invoice:<purpose>:<targetId>:ensure` | Same as message; coalesce pending work, allow explicit retry of exhausted work |
 | `telegram.send_message` | Deliver composed Persian bot message, ready notice, invoice message, or UI reply | Event-specific stable key (for example `order:<id>:ready`, `invoice:<id>:send`, `update:<updateId>:reply:1`) | Up to 8 attempts; exponential backoff from 5 s capped at 1 h; Telegram 429 honors `retry_after` |
-| `telegram.send_document` | Send Deliverable package (`file_id`) to Customer; forward revision `.docx` to Manager chat | `deliver:<orderId>:<version>`, `revision:<requestId>:docx:<fileUniqueId>` | Same as message |
-| `order.deadline_due` | Flag `deadline_missed_at` if Order is still In Progress/Awaiting Final Payment at Deadline | `order:<id>:deadline` | Up to 5 attempts, 1 min backoff |
-| `revision.deadline_due` | Flag `deadline_missed_at` if Revision Request is still Confirmed at turnaround deadline | `revision:<id>:deadline` | Up to 5 attempts, 1 min backoff |
-| `maintenance.cleanup` | Delete expired challenges/sessions and old done/failed job rows | `maintenance:<UTC date>` | Up to 3 attempts |
+| `telegram.send_document` | Send Deliverable package by Order and version to Customer; forward revision `.docx` to Manager chat | `deliver:<orderId>:<version>`, `revision:<requestId>:docx:<fileUniqueId>` | Same as message |
+| `order.deadline_due` | Flag `deadline_missed_at` for late or missing first readiness (§7) | `order:<id>:deadline` | Up to 5 attempts, 1 min backoff |
+| `revision.deadline_due` | Flag `deadline_missed_at` for late or missing fulfilment (§7) | `revision:<id>:deadline` | Up to 5 attempts, 1 min backoff |
+| `maintenance.cleanup` | Delete expired challenges/sessions and old terminal jobs except unresolved handoffs | `maintenance:<UTC date>` | Up to 3 attempts |
 
 Notifications composes wording and enqueues `telegram.*` jobs with deterministic dedupe keys;
 callers provide text only for conversational replies. Job handlers are idempotent: sending a
 document/message may be repeated if a response is lost (at-least-once delivery), and the handler
-marks the job done only after success. Permanent failure leaves status `failed` with
-`last_error`; customers/Manager can recover by re-requesting payment messages or re-sending the
-current deliverable from the bot, and the Manager can re-upload a package.
+marks the job done only after success. A failed job retains a redacted error code.
+
+**Customer handoff protocol.** The durable job carries Order ID, version and optional Revision
+Request ID, not a cached destination. The unique `deliver:<orderId>:<version>` key pins one
+handoff. Claim it as in §8.2, then:
+
+1. Check that the version belongs to the Order, is unsent and matches the pending state in
+   §4.1. For a revised package require the linked Confirmed request. Resolve the Customer's
+   current verified chat and latest matching file reference. Never send on a missing binding.
+2. Outside the transaction call `sendDocument`. Require a successful document response for
+   that chat with message ID and date. A timeout, private relay or job claim proves nothing.
+3. Lock the Order, linked request if present, version and job. Recheck the target and binding.
+   Record the returned chat, message ID and UTC message time, apply the matching transition
+   in §4.1 and mark the job done in one transaction. If already recorded, return the existing
+   result without touching lifecycle state. Never clear a slot by Customer phone.
+4. A lost response or rollback after sending can produce a duplicate copy. Retry the same
+   version under the message policy. Guard failure updates by running claim and attempt so a
+   stale worker cannot undo success. Exhaustion leaves payment, request and Order unchanged.
+   Show an unresolved dashboard alert with Order, version, attempts and last safe error until
+   success. Do not send a Manager notification or purge this work.
+
+**Recovery.** Under lock, retry only the matching failed handoff. Reset its attempt budget and
+requeue the same key; repeated clicks cannot create parallel jobs. For an inaccessible reference,
+the Manager supplies the original ZIP. Validate it as in §2.3 and compare its SHA-256 digest
+before relay. Reject a mismatch or missing trusted digest. Recheck the failed target after relay,
+append the replacement reference and requeue atomically. No new version, charge or window.
+Without identical bytes, leave the alert open for manual resolution. Customer resends use
+separate update-specific keys and only the latest successfully handed-off version; they never
+perform a lifecycle transition.
 
 ### 8.2 Scheduler mechanics
 
@@ -690,7 +740,7 @@ current deliverable from the bot, and the Manager can re-upload a package.
 | Duplicate/concurrent updates or actions | `telegram_updates` dedupe; unique constraints on charge id, applied payment, active slot, active revision, invoice target; guarded state updates; entitlement conditional spend. |
 | Invalid package / oversized upload | Persian error to Manager; temp file deleted; no Deliverable row; Telegram unattached message (if relay succeeded before DB failure) is harmless. |
 | Revision `.docx` rejected | Reply with Persian reason (wrong extension, empty document, text too long); no Revision content change. |
-| Telegram file reference inaccessible | Delivery job fails and retries, then `failed`; bytes are not on the VPS, so remedy is preserving destination messages (never delete them) and Manager re-upload as a new version if needed. |
+| Telegram file reference inaccessible | Preserve the pending handoff. After exhaustion use the dashboard restoration procedure (§8.1), not a new version. |
 | Deadline missed | Flag + dashboard visibility; no auto-cancel, auto-refund, or state change. |
 | Lost Telegram response after send | At-least-once duplicate message/document possible; dedupe key prevents scheduled duplicates, not ambiguous retries. |
 
@@ -720,23 +770,28 @@ or re-rendered page with Persian error on guard failure.
 | `POST /manager/logout` | Session + CSRF | Delete session and clear cookie |
 | `GET /manager/prices` | Session | Current editor and publication history; optional exclusive `before` version cursor |
 | `POST /manager/prices` | Session + CSRF | Publish a complete list or return the original result for a retried form |
-| `GET /manager/orders` | Session | Orders queue/list with state, Deadline, overdue markers, payment summary, filters (awaiting acceptance, active, delivered, cancelled) |
+| `GET /manager/orders` | Session | Orders queue/list with state, Deadline, overdue markers, unresolved delivery alerts, payment summary, filters (awaiting acceptance, active, delivered, cancelled) |
 | `GET /manager/orders/:orderId` | Session | Order detail: customer phone, details, Title, state, Deadline, Payments/refunds, Deliverable versions, Revision Requests, actions |
 | `POST /manager/orders/:orderId/accept` | Session + CSRF | Accept Order (Awaiting Acceptance → In Progress) |
 | `POST /manager/orders/:orderId/cancel` | Session + CSRF | Cancel Order in allowed states |
-| `POST /manager/orders/:orderId/deliverable` | Session + CSRF | Upload/relay `proposal.zip`: first ready, replacement before payment, or revision fulfilment |
+| `POST /manager/orders/:orderId/deliverable` | Session + CSRF | Upload/relay `proposal.zip`: first ready, replacement before payment, or registration for a Confirmed Revision |
+| `POST /manager/orders/:orderId/deliverables/:version/retry` | Session + CSRF | Requeue a failed handoff (§8.1) |
+| `POST /manager/orders/:orderId/deliverables/:version/restore` | Session + CSRF | Restore matching ZIP and retry (§8.1) |
 | `POST /manager/payments/:paymentId/refund` | Session + CSRF | Refund a Payment through Telegram and record it |
 | `GET /manager/revisions` | Session | Submitted and Confirmed Revision Requests queue with Order link, content indicator, fee state, turnaround/overdue |
 | `POST /manager/revisions/:revisionId/confirm` | Session + CSRF | Confirm Revision Request (free or paid path), start turnaround, move Order to In Revision |
 
 **Price editor (قیمت‌ها).** Link from dashboard navigation. Show the current version and
-all four labelled Star amounts. Below it, show prior versions newest first, with amounts,
+seven labelled Star amounts and five availability switches. Below it, show prior versions newest first, with amounts, flags,
 publisher (or initial setup), and local publication time. Page by version below the last
 displayed row, not offset. A history cursor never selects the form defaults. To restore older
 prices the Manager enters those amounts and saves a new version.
 
 Each fresh form carries a generated UUID `form_id` separate from `csrf_token`. Require exactly
-one of each and of `professional_base`, `clinical_base`, `rush_surcharge` and `revision_fee`.
+one of each, all five `<prefix>_base` fields (§6.1), `rush_surcharge`, `revision_fee` and
+all five `<prefix>_enabled` choices (explicit radio values `0` or `1`; omission is invalid).
+Allow all disabled and show the pause prominently. Label missing historical fields as unavailable,
+not zero or disabled. Include the switches in replay comparisons.
 Use text fields with numeric keyboards and ungrouped digits. Convert Persian and Arabic-Indic
 digits to ASCII, accept ASCII directly and require a nonempty digit string. Reject signs,
 separators, fractions, exponents, unknown fields and unsafe integers. Pricing validates §7.
@@ -761,15 +816,18 @@ Main menu (reply keyboard): `فروشگاه` | `سفارش‌های من` | `پ�
 
 - Unverified chat: `برای استفاده از فروشگاه، شمارهٔ موبایل خود را با دکمهٔ زیر به اشتراک بگذارید.`
   with contact button `اشتراک شمارهٔ موبایل`; all other inputs re-prompt verification.
-- `فروشگاه`: shows `نگارش پروپوزال` → declaration screen with inline button
-  `متن را خوانده و مفاد آن را می‌پذیرم` (callback `decl:accept`). Accepting creates Draft and
-  enters intake:
-  1. `نام دانشگاه محل تحصیل خود را بنویسید.` (text)
-  2. `لطفا مقطع تحصیلی خود را انتخاب کنید.` (inline: `دکتری حرفه‌ای` / `دکتری تخصصی بالینی`)
-  3. Major selection for the chosen Degree (inline with the five allowed labels)
-  4. `عنوان پروپوزال خود را بنویسید.` (text)
+- `فروشگاه`: show `نگارش پروپوزال پایان‌نامه`. Offer existing Draft resumption first.
+  If all Degrees are disabled, show `ثبت سفارش جدید موقتاً متوقف است.` instead of starting
+  a new Draft. End the declaration with `متن را خوانده و مفاد آن را می‌پذیرم` and show
+  `تایید` (callback `decl:accept`). Recheck availability on acceptance before creating a Draft.
+  1. `نام دانشگاه محل تحصیل خود را وارد کنید` (text)
+  2. `مقطع تحصیلی خود را انتخاب کنید` (enabled choices in §6.1 order). Reject stale selections
+     and refresh choices. If none remain, preserve partial answers for later. A saved Degree
+     can continue without reselection even during a full pause.
+  3. `نام رشته تحصیلی خود را وارد کنید` (free text for every Degree; §4.1)
+  4. `عنوان پروپوزال خود را وارد کنید` (text)
   5. Show both totals in Persian digits with عادی and `عجله دارم`. Persist a fresh offer UUID
-     and source version with the conversation and enqueue the prompt in the same commit.
+     with Degree and applicable source version with the conversation and enqueue the prompt in the same commit.
      Buttons carry only `rush:<offerId>:no` or `rush:<offerId>:yes`. Verify chat ownership,
      Draft, step and offer ID before binding (§7). Never accept amounts from a callback.
   6. If either total changed, commit a replacement offer and prompt
@@ -777,10 +835,13 @@ Main menu (reply keyboard): `فروشگاه` | `سفارش‌های من` | `پ�
      Otherwise clear the offer and show the frozen total, Deposit and Final Payment. The
      Deposit link follows via §4.3. Superseded buttons cannot select a newer offer.
 - `سفارش‌های من`: lists the Customer's Orders with Persian state labels; selecting an Order
-  shows details and state-appropriate actions: `ادامهٔ سفارش`, `لغو پیش‌نویس`, `ویرایش عنوان`,
+  shows details and state-appropriate actions: `ادامهٔ سفارش`, `ویرایش عنوان`,
   `پرداخت پیش‌پرداخت`, `پرداخت تسویه`, `درخواست بازنگری`, `ویرایش درخواست بازنگری`,
-  `پس گرفتن درخواست`, `دریافت فایل‌ها` (re-sends current Deliverable). Payment actions resend
+  `پس گرفتن درخواست`, `دریافت فایل‌ها` (re-sends latest handed-off version). Payment actions resend
   the stored invoice message (or ensure the invoice first).
+- Awaiting Delivery: show `تسویه انجام شد؛ در انتظار تحویل`. Hide payment and Revision
+  actions. The dashboard shows the pending version and recovery status. During revised delivery
+  show In Revision and block another upload for that request.
 - Title edit: only in Draft / Awaiting Acceptance; `edit_title` captures the new text through
   Orders.updateTitle; after acceptance the action is hidden and a stale callback is rejected with
   a Persian message.
@@ -793,7 +854,7 @@ Main menu (reply keyboard): `فروشگاه` | `سفارش‌های من` | `پ�
 - `پشتیبانی`: shows configured `SUPPORT_USERNAME`, `SUPPORT_EMAIL`, and `CHANNEL_URL`.
   `اطلاعات کاربری`: shows the verified phone and a short profile summary.
 - Conversation state (`bot_conversations`) stores `step`, `draft_order_id`, `revision_request_id`
-  and the pending offer pair; partial intake values live in the Draft Order, so restart/resume works
+  and the pending offer reference; partial intake values live in the Draft Order, so restart/resume works
   from any missing field. Menu buttons remain available during intake; `/start` shows the menu
   (or verification) without deleting a Draft. Stale callbacks whose target is no longer in the
   required state receive a Persian explanation without side effects.
@@ -804,7 +865,7 @@ Guards throw typed domain errors (`DomainError` with a code); adapters map codes
 Representative codes: `CUSTOMER_UNVERIFIED`, `ORDER_ACTIVE_EXISTS`, `ORDER_INCOMPLETE`,
 `INVALID_STATE_TRANSITION`, `TITLE_LOCKED`, `PAYMENT_REQUIRED`, `REVISION_ACTIVE_EXISTS`,
 `REVISION_NOT_EDITABLE`, `INVALID_PRICE_LIST`, `PRICING_UNAVAILABLE`, `PACKAGE_INVALID`, `PACKAGE_TOO_LARGE`,
-`DOCX_INVALID`, `AUTH_INVALID`, `INVALID_INPUT`.
+`SHOP_PAUSED`, `DEGREE_DISABLED`, `HANDOFF_PENDING`, `PACKAGE_MISMATCH`, `DOCX_INVALID`, `AUTH_INVALID`, `INVALID_INPUT`.
 
 A changed offer and `REVISION_FEE_UNPAID` are committed results (§2.2), not exceptions.
 Pricing receives the adapter's local invoice limits. Only authenticated Manager operations
@@ -814,22 +875,29 @@ Key interfaces (shapes only; invariants live in the modules):
 
 ```ts
 // Ordering
-type Prices = { professionalBase: number; clinicalBase: number; rushSurcharge: number;
-  revisionFee: number };
-type Publication = Prices & { version: bigint; publishedAt: Date; managerChatId: string | null };
+type Degree = "clinical_subspecialty_doctorate" | "clinical_specialty_doctorate"
+  | "professional_doctorate" | "phd" | "masters";
+type Rate = { base: number; enabled: boolean };
+type Prices = { degrees: Record<Degree, Rate>; rushSurcharge: number; revisionFee: number };
+type Published<T> = T & { version: bigint; publishedAt: Date; managerChatId: string | null };
+type Publication = Published<Prices>;
+type Legacy = Published<{ professionalBase: number; clinicalBase: number;
+  rushSurcharge: number; revisionFee: number }>;
 type Options = { version: bigint; standard: number; rushTotal: number };
 type Quote = { version: bigint; totalStars: number; depositStars: number; finalPaymentStars: number };
 type Choice<T> = { kind: "bound"; value: T } | { kind: "changed"; options: Options };
 interface Pricing {
-  editor(before?: bigint): Promise<{ current: Publication; history: Publication[]; next?: bigint }>;
+  editor(before?: bigint): Promise<{ current: Publication; history: (Publication | Legacy)[]; next?: bigint }>;
   publish(manager: ManagerSession, formId: string, prices: Prices): Promise<Publication>;
-  options(degree: Degree): Promise<Options>; // Proposal Writing only
-  bind(degree: Degree, shownVersion: bigint, rush: boolean): Promise<Choice<Quote>>;
+  enabledDegrees(): Promise<readonly Degree[]>;
+  options(savedDegree: Degree): Promise<Options>;
+  bind(savedDegree: Degree, shownVersion: bigint, rush: boolean): Promise<Choice<Quote>>;
   revisionFee(): Promise<{ version: bigint; stars: number }>;
 }
 interface Orders {
   createDraft(customerPhone: string): Promise<Order>;
-  updateDraft(orderId: string, patch: Partial<{ university: string; degree: Degree; major: Major;
+  selectDegree(orderId: string, degree: Degree): Promise<Order>;
+  updateDraft(orderId: string, patch: Partial<{ university: string; major: string;
     title: string }>): Promise<Order>;
   choose(orderId: string, shownVersion: bigint, rush: boolean): Promise<Choice<Order>>;
   updateTitle(orderId: string, title: string): Promise<Order>;
@@ -837,9 +905,10 @@ interface Orders {
   accept(orderId: string): Promise<Order>;
   attachReadyDeliverable(orderId: string): Promise<Order>;
   recordFinalPayment(orderId: string): Promise<Order>;
+  confirmFirstHandoff(orderId: string): Promise<Order>;
   enterRevision(orderId: string): Promise<Order>;
   completeRevision(orderId: string): Promise<Order>;
-  cancel(orderId: string, actor: "customer" | "manager"): Promise<Order>;
+  cancel(orderId: string, manager: ManagerSession): Promise<Order>;
   markDeadlineMissed(orderId: string): Promise<void>;
   get(orderId: string): Promise<Order | null>;
   listForCustomer(phone: string): Promise<Order[]>;
@@ -861,11 +930,14 @@ interface Payments {
 }
 
 // Deliverables
+type PreparedPackage = { ref: TelegramDocumentRef; sha256: string };
 interface Deliverables {
-  preparePackage(path: string): Promise<TelegramDocumentRef>; // validate + relay; no DB writes
-  registerVersion(input: { orderId: string; ref: TelegramDocumentRef;
+  preparePackage(path: string, expectedDigest?: string): Promise<PreparedPackage>;
+  registerVersion(input: { orderId: string; prepared: PreparedPackage;
     revisionRequestId?: string }): Promise<Deliverable>;
-  markDelivered(versionId: string): Promise<void>;
+  recordHandoff(versionId: string, receipt: TelegramDocumentRef): Promise<Deliverable>;
+  restoreReference(versionId: string, prepared: PreparedPackage, manager: ManagerSession): Promise<void>;
+  latestDelivered(orderId: string): Promise<Deliverable | null>;
   currentVersion(orderId: string): Promise<Deliverable>;
   firstDeliveredAt(orderId: string): Promise<Date | null>;
   listVersions(orderId: string): Promise<Deliverable[]>;
@@ -880,7 +952,7 @@ interface Revisions {
     input: { feePaymentId: string | null }): Promise<
       { kind: "confirmed"; request: RevisionRequest } |
       { kind: "REVISION_FEE_UNPAID"; request: RevisionRequest }>;
-  fulfil(revisionRequestId: string): Promise<RevisionRequest>;
+  fulfil(revisionRequestId: string, handedOffAt: Date): Promise<RevisionRequest>;
   markDeadlineMissed(revisionRequestId: string): Promise<void>;
   get(revisionRequestId: string): Promise<RevisionRequest | null>;
   findActiveForOrder(orderId: string): Promise<RevisionRequest | null>;
@@ -905,6 +977,7 @@ interface ManagerAuthentication {
 interface JobScheduler {
   schedule(job: { kind: string; dedupeKey: string; runAt: Date; payload: unknown;
     maxAttempts?: number }): Promise<void>;
+  retryFailedHandoff(orderId: string, version: number): Promise<void>;
   start(): void;
   stop(): Promise<void>;
 }
@@ -920,7 +993,7 @@ Application operations (entry points for adapters, each one `UnitOfWork.run`) in
 contact, handle bot menu/callback/intake/title/revision updates, request login and verify login,
 review/publish prices, accept/cancel Order, upload Deliverable (prepare outside transaction, register inside), confirm
 Revision, settle successful Payment, answer pre-checkout, refund Payment, withdraw/update
-Revision, and send current Deliverable on request. Tests target these operations and module
+Revision, confirm handoff, retry or restore a failed send, and resend the latest delivered version. Tests target these operations and module
 interfaces with fakes.
 
 ## 10. Security, audit, reports and recovery
@@ -944,7 +1017,7 @@ interfaces with fakes.
   (`-Fc`) runs from the host/ops timer to storage outside the container volume, retained for at
   least 14 days (recommended); secrets are backed up separately (not in the dump). Restore
   procedure: stop `app`, restore the dump into a fresh database with `pg_restore`, run
-  migrations if needed, start `app`, verify login page, webhook secret validation, and a dashboard
+  migrations if needed, reconcile charges and sends (§11.3), start `app`, verify login page, webhook secret validation, and a dashboard
   list. RPO is the backup interval (≤ 24 h); RTO is roughly the restore time (< 1 h for a small
   shop). Telegram file bytes are not backed up by the system; destination-chat messages are kept
   undeleted so file references remain valid. Temp files are never backed up.
@@ -986,17 +1059,40 @@ optional ephemeral temp; PostgreSQL data is never stored in the app container.
 
 ### 11.3 Release and operations
 
-- Release flow: back up PostgreSQL → build the new image → run migrations as a one-off step
+- Release flow: stop writers and scheduler → back up PostgreSQL → build the new image → run migrations as a one-off step
   (forward-only) → recreate `app` (`docker compose up -d app`) → smoke-check
   `/manager/login` and `getWebhookInfo` → verify scheduler startup and one job tick. Rollback
   uses the previous image and restores the backup if a migration is incompatible.
-- **Pricing migration:** stop old writers before the one-time migration. In one transaction
-  create version 1 from §6.2 and its pointer. Link complete legacy quotes to version 1 only
-  after verifying the stored split against the old Degree and Rush calculation. Backfill
-  chargeable requests from the legacy 100-Star rule, checking any existing invoices. Abort
-  on inconsistent records rather than rewriting obligations. Leave unquoted Drafts and
-  unassessed requests unpriced. Resume old Rush prompts with fresh offers, not legacy buttons.
-  Never reseed on startup, restore or later migrations.
+- **Cutover:** stop the old app and scheduler before the final backup. Rehearse on a copy.
+  Run the appropriate pricing path once under migration control. Never seed on process startup.
+  - **Fresh database:** create version 1 from §§6.1–6.2 and point to it.
+  - **Before versioned pricing:** first reconstruct the original two-Degree publication
+    (professional 800, clinical 1,000, surcharge 150, fee 100). Verify historical splits and
+    invoices before linking Quotes and assessed fees. Stop on discrepancies. Leave unquoted
+    Drafts and unassessed requests unpriced. Then follow the expansion path.
+  - **Two-Degree history:** keep old rows unchanged. Distinguish legacy rows by absent added
+    columns; reject partially populated rows. Require expanded shape for new inserts and the
+    current pointer after migration. Lock the pointer and append one expanded version with
+    both existing bases, surcharge and fee unchanged. Seed only the three missing bases and
+    enable all five. For example, an existing clinical 1,000 stays 1,000, not 900. Do not
+    rewrite earlier Quotes, fees, invoices or Payments. A rerun must not re-enable paused Degrees.
+- **Intake conversion:** replace Major constraints with text validation. Map `medicine` → پزشکی,
+  `dentistry` → دندان پزشکی, `pharmacy` → داروسازی, `internal_medicine` → بیماری‌های داخلی,
+  `general_surgery` → جراحی عمومی. Preserve missing answers, saved Degrees and other details.
+  Retire obsolete menu jobs and callbacks, move unfinished Major prompts to text intake and
+  refresh unbound offers. Never reopen a Quote.
+- **Delivery reconciliation:** before enabling the new state and slot index, inventory legacy
+  initial and revised releases against Customer send receipts, jobs, Payments, subsequent
+  Orders and entitlement use. Old enqueue timestamps alone are not receipts. Stop cutover
+  for Manager review of missing or ambiguous evidence, conflicting slots or dependent history.
+  Do not invent timestamps, remove later Orders or silently shorten Revision rights.
+  For verified sends import the actual receipt. For verified unsent paid work, after resolving
+  conflicts, clear false completion evidence and restore Awaiting Delivery or In Revision +
+  Confirmed as applicable. Preserve the original version, payment and entitlement spend.
+  Reconcile old jobs to one pending handoff per unsent version. Require a trusted digest for
+  pending packages before cutover; never trust a replacement upload as its own proof.
+  Verify the expanded unique index and job counts before restarting. After a restore reconcile
+  sends and charges since the backup before allowing retries.
 - **Release checks:** record the verified ordinary XTR invoice bounds and Telegram source
   with the adapter; do not infer them from subscription limits. Before release, use a disposable
   PostgreSQL copy to check migration, restart, and competing sessions: hold a binding read
@@ -1006,8 +1102,9 @@ optional ephemeral temp; PostgreSQL data is never stored in the app container.
 - Daily operations: verify backup exists and timestamp is fresh; check container health; inspect
   logs for `failed` jobs and webhook 5xx bursts; the dashboard surfaces overdue Orders and
   Revision Requests for Manager action. `maintenance.cleanup` removes expired auth artifacts and
-  old job rows.
+  old terminal job rows except unresolved handoffs.
 - Runbook actions: send Manager login link from the login page; inspect failed jobs via SQL/logs
-  (redacted); re-send payment messages or current Deliverable from the Customer bot; re-upload a
-  corrected Deliverable version; explicit refund per Payment; rotate bot token and webhook secret;
+  (redacted); resend payment messages or the last handed-off version from the Customer bot;
+  replace before payment or recover a failed handoff via §8.1; refund eligible Payments;
+  rotate bot token and webhook secret;
   restore database from backup. 
