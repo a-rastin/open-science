@@ -21,6 +21,7 @@
 11. User has a single free revision right for 1 month after recieving the files.
 12. If he wants to ask for revision, he can send .docx file or can paste text in the chat with bot. User can edit text or file until the manager confirms the request for revision.
 13. Timespan for revision is fixed and is 4 days.
-14. If user needs more revisions or if he asks after 1 month period, he will be charged 100 stars. 
+14. If user needs more revisions or if he asks after 1 month period, he will be charged 100 stars.
+15. Manager can see and change the price of every item in the manger's panel.
 
 
