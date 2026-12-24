@@ -121,3 +121,64 @@ dropping all checks would erase the Degree/Major, timestamp, and quote-pairing c
 The trade-off is that definition matching depends on the legacy constraint text, so wording
 changes in a fresh baseline could leave an old constraint in place.
 
+## Pricing release checks are manual on a disposable PostgreSQL copy, not an automated SQL suite
+
+**Id:** e47cd328-973f-4cb8-8122-3f437b45d34c
+**Type:** decision
+**Status:** active
+**Evidence:** inferred
+**Source:** dev/specs/spec-08.md "Manual release checks"; dev/tickets/spec-08/ticket-09.md; `README.md` ("Pricing release checks"); tests/tdd/spec-08-ticket-09-test-01.ts; commits 6505a8b and deb3494
+**Revisit when:** release checks move into automated PostgreSQL test coverage, a staging environment replaces the disposable copy rehearsal, or the runbook is expected to assert its own SQL results without an operator
+
+The pricing release runbook requires every SQL check to run on a disposable PostgreSQL copy
+populated from a recent backup and states that these checks are manual rather than an automated
+SQL suite. Its ticket tests only assert the runbook text and the adapter's recorded limits; no
+SQL test harness is added.
+
+**Reason:** the confirmed part is the spec and ticket requirement for manual checks on a
+disposable copy instead of an automated suite. Inferred: the rehearsal covers destructive paths —
+aborting on inconsistent legacy obligations, competing sessions, racing saves with replay, and
+restart/restore — so a disposable copy lets the operator exercise them against real PostgreSQL
+without risking production data, and lets failure cases be repeated after restoring. The reason
+an automated SQL suite was excluded, as opposed to only prohibiting production checks, is not
+recorded.
+
+**Rejected alternative:** check SQL directly against production, or add an automated SQL test
+suite against an ephemeral PostgreSQL instance. Production checks were excluded because the
+rehearsal can abort migrations or restore backups; the automated suite was explicitly excluded by
+the spec and ticket, with its rationale recorded as unknown.
+
+## Pricing migration stops old writers and fails closed before writes reopen
+
+**Id:** 50e879d4-9e67-4612-a935-db78474ddf12
+**Type:** decision
+**Type:** constraint
+**Status:** active
+**Evidence:** confirmed
+**Source:** dev/specs/spec-08.md "Manual release checks"; dev/tickets/spec-08/ticket-09.md; `README.md` ("Pricing release checks", "Rollback", "Restore"); `src/db/migrations/0002_price_versions.sql`; commits 6505a8b and deb3494
+**Revisit when:** the app can run online migrations while serving writes, legacy inconsistency can be repaired automatically, or restore no longer needs to preserve existing pricing history
+
+The pricing migration is a one-off step run after `ops/backup.sh` and `docker compose stop app`,
+so no old writer can publish prices, bind quotes, or assess fees during the upgrade. The migration
+seeds version 1 and `price_current`, verifies legacy splits, quote totals, and invoice
+obligations, and exits non-zero without rewriting obligations when verification finds
+inconsistency. Unquoted Drafts and unassessed Revision Requests stay unpriced. If checks fail,
+writes remain shut down and the operator restores the backup or uses the compatible rollback; a
+restore keeps the backed-up pointer, history, frozen references, splits, fees, and pending invoice
+recovery without reseeding, and checks repeat before writes reopen.
+
+**Reason:** the spec and runbook require a backup and writer shutdown before the one-off
+migration, abort on inconsistency rather than rewriting obligations, and verification before
+reopening writes. Old writers run code that does not know the versioned pricing tables, so letting
+them continue during the migration could mix old and new pricing behavior; aborting leaves
+existing obligations intact instead of guessing a repair, and restoring or rolling back with
+writes still down prevents reopening on inconsistent or mixed state. Reseeding is avoided because
+the backup already holds the seeded version, Manager publications, and frozen obligations that
+must survive the restore unchanged.
+
+**Rejected alternative:** run the migration online while the old app serves writes, repair
+inconsistent legacy data inside the migration, or open writes before finish verification and
+reseeding where needed. The spec and runbook reject rewriting obligations and require checks
+before reopening writes; no source records a considered alternative to the offline cutoff beyond
+the stated risk to publication, quoting, and fee assessment.
+
