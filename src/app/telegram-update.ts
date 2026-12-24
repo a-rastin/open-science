@@ -84,9 +84,10 @@ export function parseTelegramUpdate(raw: unknown): ParsedTelegramUpdate {
     if (typeof message.text === "string") parsed.text = message.text;
     const contact = asRecord(message.contact);
     if (contact) {
+      const phone = typeof contact.phone_number === "string" ? contact.phone_number.trim() : "";
       parsed.contact = {
-        phoneNumber:
-          typeof contact.phone_number === "string" ? contact.phone_number : "",
+        // Telegram can send the full international number without the E.164 prefix.
+        phoneNumber: /^[1-9]/.test(phone) ? `+${phone}` : phone,
         userId: idString(contact.user_id),
       };
     }
