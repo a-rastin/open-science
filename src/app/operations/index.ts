@@ -178,7 +178,7 @@ const DEGREE_PROMPT = "لطفا مقطع تحصیلی خود را انتخاب �
 const DEGREE_PROMPT_FIVE_DEGREES = "مقطع تحصیلی خود را انتخاب کنید";
 const SHOP_PAUSED_NOTICE = "ثبت سفارش جدید موقتاً متوقف است.";
 const MAJOR_PROMPT = "رشتهٔ تحصیلی خود را انتخاب کنید.";
-const MAJOR_PROMPT_FIVE_DEGREES = "نام رشته تحصیلی خود را وارد کنید";
+export const MAJOR_PROMPT_FIVE_DEGREES = "نام رشته تحصیلی خود را وارد کنید";
 const TITLE_PROMPT = "عنوان پروپوزال خود را بنویسید.";
 const TITLE_PROMPT_FIVE_DEGREES = "عنوان پروپوزال خود را وارد کنید";
 const DEGREE_DISABLED_MESSAGE =
@@ -302,7 +302,7 @@ function escapeText(value: string): string {
     .replace(/'/g, "&#39;");
 }
 
-function rushKeyboard(offerId: string): ReplyMarkup {
+export function rushKeyboard(offerId: string): ReplyMarkup {
   return {
     inline_keyboard: [
       [
@@ -313,7 +313,7 @@ function rushKeyboard(offerId: string): ReplyMarkup {
   };
 }
 
-function rushOptionsText(options: PriceOptions): string {
+export function rushOptionsText(options: PriceOptions): string {
   return [
     RUSH_PROMPT,
     `عادی: ${toPersianDigits(options.standard)} ستاره`,

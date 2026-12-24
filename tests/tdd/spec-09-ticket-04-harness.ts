@@ -185,8 +185,14 @@ export class Spec09Ticket04OrdersRepository {
 
   async update(row: any) {
     this.validate(row);
-    if (!this.rows.has(row.id)) throw new Error("order not found");
-    this.assertActiveSlot(row);
+    const existing = this.rows.get(row.id);
+    if (!existing) throw new Error("order not found");
+    if (
+      existing.customerPhone !== row.customerPhone ||
+      existing.state !== row.state
+    ) {
+      this.assertActiveSlot(row);
+    }
     this.rows.set(row.id, structuredClone(row));
   }
 

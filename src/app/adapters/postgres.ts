@@ -1010,6 +1010,7 @@ export function createCustomerRegistry(db: Queryable): CustomerRegistry {
 
 export interface ConversationStore {
   get(chatId: string): Promise<Conversation | null>;
+  listAll(): Promise<Array<Conversation & { chatId: string }>>;
   lock?(chatId: string): Promise<Conversation | null>;
   save(conversation: {
     chatId: string;
@@ -1046,6 +1047,15 @@ export function createConversationStore(
         [chatId],
       );
       return result.rows[0] ? mapConversation(result.rows[0]) : null;
+    },
+    async listAll() {
+      const result = await db.query(
+        "SELECT chat_id, step, draft_order_id, offer_id, offer_version, offer_degree FROM bot_conversations ORDER BY chat_id",
+      );
+      return result.rows.map((row) => ({
+        chatId: String(row.chat_id),
+        ...mapConversation(row),
+      }));
     },
     async lock(chatId) {
       const result = await db.query(
@@ -1244,6 +1254,26 @@ export function createJobSchedulerStore(pool: Pool): JobSchedulerStore {
       await pool.query(
         `UPDATE jobs SET status='failed', attempts=COALESCE($2, attempts), last_error=$3, completed_at=COALESCE($4, $5), updated_at=$5, locked_until=NULL WHERE id=$1`,
         [jobId, patch.attempts ?? null, patch.lastError ?? null, patch.completedAt ?? null, now],
+      );
+    },
+
+    async listAll() {
+      const result = await pool.query(
+        "SELECT id, kind, dedupe_key, payload, run_at, status, attempts, max_attempts, locked_until, last_error, completed_at, created_at, updated_at FROM jobs ORDER BY created_at ASC, id ASC",
+      );
+      return result.rows.map(mapJob);
+    },
+
+    async retire(jobOrId, now = new Date()) {
+      const id = typeof jobOrId === "string" ? jobOrId : jobOrId.id;
+      const dedupeKey =
+        typeof jobOrId === "string" ? null : jobOrId.dedupeKey ?? null;
+      if (!id && !dedupeKey) return;
+      await pool.query(
+        dedupeKey
+          ? "UPDATE jobs SET status='done', completed_at=COALESCE(completed_at,$3), updated_at=$3, last_error=NULL, locked_until=NULL WHERE (id=$1 OR dedupe_key=$2) AND status NOT IN ('done','failed')"
+          : "UPDATE jobs SET status='done', completed_at=COALESCE(completed_at,$2), updated_at=$2, last_error=NULL, locked_until=NULL WHERE id=$1 AND status NOT IN ('done','failed')",
+        dedupeKey ? [id, dedupeKey, now] : [id, now],
       );
     },
   };

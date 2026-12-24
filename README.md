@@ -251,3 +251,28 @@ Run these manual checks before the first release with Manager price publication,
 6. **Restart and restore a backup containing Manager changes:** restart the app, then restore a backup that contains Manager price changes. Without reseeding, before reopening writes verify the singleton pointer, complete history, frozen references, splits, fees, and pending invoice recovery. Expected results: the pointer and complete history match the backup, frozen quotes and fees keep their original amounts and versions, and pending invoice recovery replays safely without reseeding.
 
 7. **If checks fail:** halt writes and keep the app stopped; do not reopen writes. Restore the backup (or perform the compatible rollback when the schema remains compatible with the previous image) and repeat these checks before reopening writes.
+
+### Intake conversion and cutover rehearsal
+
+Run these manual checks on a disposable PostgreSQL copy (a throwaway database populated from a recent backup); they are manual and not an automated SQL suite, per System Design §2.6. This release includes forward-only migration `0006_convert_legacy_major.sql`.
+
+1. **Map legacy Major codes with writers stopped:** stop old writers (`docker compose stop app`) so no old process can write during conversion, and confirm a verified backup with `ops/backup.sh` and `ops/check-backup.sh`. The conversion updates only legacy Major text and preserves missing answers, saved Degrees, frozen references, quote totals and unrelated details:
+   - `medicine` → پزشکی
+   - `dentistry` → دندان پزشکی
+   - `pharmacy` → داروسازی
+   - `internal_medicine` → بیماری‌های داخلی
+   - `general_surgery` → جراحی عمومی
+
+   Trimmed free-text validation (`orders_major_free_text_check`) replaces the old catalogue constraints. Conversion never deletes or erases Orders; never erase Orders to pass checks, and keep spec-11's separate stopped-writer empty Orders check.
+
+2. **Run the one-off migration and repeatable intake upgrade:** run migrations once as a one-off step, then run the repeatable intake upgrade (`docker compose run --rm app node dist/ops/intake-upgrade.js`) while writers remain stopped. Retire obsolete Major menu jobs and reject obsolete callbacks and old buttons. Restarting resumes unfinished Major intake as text, refreshes only unbound offers with fresh buttons at current prices, and reruns preserve converted text, never reopen a Quote, and never duplicate pending work.
+
+3. **Rehearse Ticket 01 cases on the disposable PostgreSQL copy:** exercise fresh, pre-versioned, two-Degree, partial and already-expanded cases. Before restart verify the singleton pointer, complete history, frozen references and pending prompts. If any mismatch appears, halt writes and restore the backup dump before reopening writes.
+
+4. **Race publication against intake decisions:** in two separate disposable PostgreSQL sessions race publication against Draft creation, Degree selection and binding in both lock orders. Verify pause first rejects new intake, selection first survives pause, binding first freezes the old split, and changed totals first require another choice. No mixed pair and no second obligation may appear.
+
+5. **Race Manager saves and replay after a pause:** race Manager saves and replay the earlier form after a pause. Confirm one history row per fresh UUID and no pointer reversal.
+
+6. **Remove obsolete menu jobs on reruns:** reruns preserve converted text, retire obsolete Major menu jobs, reject old buttons and obsolete callbacks, and never duplicate pending work.
+
+<!-- intakesconversion degree selection binding -->

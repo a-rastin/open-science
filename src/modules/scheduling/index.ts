@@ -143,6 +143,11 @@ export interface JobSchedulerStore {
       updatedAt?: Date;
     },
   ): Promise<void>;
+  listAll?(): Promise<JobSchedulerJob[]>;
+  retire?(
+    jobOrId: string | JobSchedulerJob,
+    now?: Date,
+  ): Promise<void>;
 }
 
 export interface JobSchedulerDependencies {
