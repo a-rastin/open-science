@@ -45,3 +45,38 @@ forgets `orders` or `payments` silently serves an empty dashboard, one that forg
 `deliverables`, `uploadDeliverable`, or `cancelOrder` renders an action form whose POST returns
 404, and one that omits `pricing` renders a navigation link whose route returns 404, instead of
 failing at startup.
+
+## Price history pages by exclusive version cursor while the editor stays bound to current prices with a fresh form ID
+
+**Id:** 7b018953-136d-4886-a498-a46f5f12d715
+**Type:** decision
+**Status:** active
+**Evidence:** inferred
+**Source:** dev/specs/spec-08.md Implementation Decisions ("Manager Dashboard and Pricing"); dev/tickets/spec-08/ticket-03.md; `src/app/server.ts` (`PRICE_HISTORY_PAGE_SIZE`, `pricesEditorPage`, GET `/manager/prices` route); tests/tdd/spec-08-ticket-03-harness.ts, tests/tdd/spec-08-ticket-03-test-01.ts, tests/tdd/spec-08-ticket-03-test-02.ts, tests/tdd/spec-08-ticket-03-test-03.ts, tests/tdd/spec-08-ticket-03-test-04.ts; commit cabf87f
+**Revisit when:** history gains offset or page-number navigation, the editor may prefill a selected historical version for editing, or form IDs become reusable across GET requests
+
+`GET /manager/prices` reads `pricing.editor()`, shows history rows newest first below the
+publication form, and filters them to `version.version < before` when the `before` query
+value matches `/^[1-9]\d*$/`, otherwise starts from the newest version. It slices
+`PRICE_HISTORY_PAGE_SIZE` (10) rows and renders an older-page link
+`/manager/prices?before=<last displayed version>` only when older rows remain. Each history
+row shows the version, all four amounts, the publisher (`شناسهٔ مدیر: <Persian digits>` when
+`managerChatId` is set, otherwise `راه‌اندازی اولیه`), and Jalali Tehran time in Persian
+digits. Every page still prefills the form from `editor.current` and generates a new v4
+`form_id`.
+
+**Reason:** the `before` cursor names a version rather than a page offset so a publication
+between loading two history pages adds a higher version without shifting the older page: rows
+below the cursor neither repeat nor skip. Keeping the form bound to current prices and
+minting a fresh form UUID on every request keeps history read-only: re-entering a historical
+row's amounts on a fresh form appends a new publication instead of editing a version or
+replaying an earlier publication's form ID. Treating a malformed `before` as absent follows
+the same pattern as the `saved` query value; no source records a separate reason.
+
+**Rejected alternative:** offset or page-number pagination (for example `?page=2` with a
+fixed index range). Rejected because a save between pages inserts a newer version at the front
+and shifts rows, so a page boundary repeats one row or skips another. Prefilling a selected
+history row into the editor or reusing a form ID across history pages was also rejected
+because restoring earlier prices would overwrite or replay history instead of appending. The
+10-row page size is a local presentation constant; the spec sets no page size and no rejected
+size is recorded.
