@@ -87,27 +87,36 @@ size is recorded.
 **Type:** decision
 **Status:** active
 **Evidence:** inferred
-**Source:** dev/specs/spec-09.md user story 14 and Implementation Decisions ("Pricing and Manager Dashboard"); dev/system-design.md §6.1, §7, and §11.3; dev/tickets/spec-09/ticket-01.md; `src/app/server.ts` (`PRICE_DEGREES`, `PRICE_EDITOR_AMOUNT_FIELDS`, `PRICE_ENABLED_FIELDS`, `pricesEditorPage`, price POST route); `src/modules/manager-console/index.ts` (`PRICE_DEGREES`, `PRICE_EDITOR_FIELD_LABELS`); tests/tdd/spec-09-ticket-01-test-01.ts, tests/tdd/spec-09-ticket-01-test-02.ts, tests/tdd/spec-09-ticket-01-test-03.ts; commits 689f334 and a7ed4fb
-**Revisit when:** legacy rows are converted, historical rows gain a dedicated shape, or the editor is intended to edit a selected historical version
+**Source:** dev/specs/spec-09.md user stories 12 and 14 and Implementation Decisions ("Pricing and Manager Dashboard"); dev/system-design.md §6.1, §7, and §11.3; dev/tickets/spec-09/ticket-01.md and ticket-02.md; `src/app/server.ts` (`PRICE_DEGREES`, `PRICE_EDITOR_AMOUNT_FIELDS`, `PRICE_ENABLED_FIELDS`, `pricesEditorPage`, price POST route); `src/modules/manager-console/index.ts` (`PRICE_DEGREES`, `PRICE_EDITOR_FIELD_LABELS`); tests/tdd/spec-09-ticket-01-test-01.ts, tests/tdd/spec-09-ticket-01-test-02.ts, tests/tdd/spec-09-ticket-01-test-03.ts, tests/tdd/spec-09-ticket-02-test-01.ts, tests/tdd/spec-09-ticket-02-test-03.ts; commits 689f334, a7ed4fb, b2e6383, and 40bf688
+**Revisit when:** legacy rows are converted, historical rows gain a dedicated shape, the editor is intended to edit a selected historical version, or legacy four-field submission support is removed
 
 The prices page renders five Degree base inputs and explicit `0`/`1` enabled radios in spec
 order (the fresh values are 1,000 / 900 / 800 / 800 / 700 with surcharge 150 and fee 100) and
 renders history rows from the current publication list. For an expanded row every base,
 surcharge, fee, and switch renders as its amount or `فعال`/`غیرفعال`; for a legacy two-Degree
-row the missing bases and switches render `در دسترس نیست`, never `۰` or `غیرفعال`. The editor
-always prefills from `current` (including expanded values and switches) and mints a fresh form
-ID, even when `?before=` views an older history page. The POST accepts the expanded twelve-field
-form or the earlier four-field amount form, requires each field exactly once, and rejects
-missing, duplicate, or unexpected fields and radio values other than `0` or `1`.
+row the missing bases and switches render `در دسترس نیست`, never `۰` or `غیرفعال`. When all
+five switches are off, the page shows the prominent alert `ثبت سفارش جدید موقتاً متوقف است.`
+The editor always prefills from `current` (including expanded values and switches) and mints a
+fresh form ID, even when `?before=` views an older history page. The POST accepts the expanded
+twelve-field form requiring each field exactly once, rejects missing, duplicate, or unexpected
+fields and radio values other than `0` or `1`, and accepts the earlier four-field amount form
+only while current pricing is absent or legacy and the submission names no expanded field.
 
 **Reason:** spec-09 user story 14 requires history to distinguish fields that predate the
 columns from Degrees the Manager actually paused. Rendering a missing base as zero would present
 a false free price, and rendering a missing switch as disabled would falsely claim a pause;
 showing unavailable leaves the legacy row honest. Keeping the editor on current prices preserves
 the existing history pagination rule that browsing history is read-only, so a Manager cannot
-accidentally overwrite or reopen paused Degrees by submitting a historical page.
+accidentally overwrite or reopen paused Degrees by submitting a historical page. Gating the
+legacy parser on current pricing keeps preserved two-Degree rows and earlier harnesses working
+while ensuring a save against expanded prices cannot omit the five bases and switches or fall
+back to a legacy publication that discards them.
 
 **Rejected alternative:** backfill missing legacy fields with guessed bases or all-enabled
 switches, render nulls as zero/false, or prefill the editor from the displayed historical
 version. Backfilling alters immutable history and invents data; zero/disabled misreports absent
 fields; editing history would overwrite current prices instead of appending a publication.
+Choosing the legacy four-field parser whenever expanded field names are absent, or dropping it
+entirely, was also rejected: absent expanded fields would let a legacy save bypass the required
+expanded fields on a live expanded shop, while dropping legacy parsing would break pre-expansion
+two-Degree forms and tests.

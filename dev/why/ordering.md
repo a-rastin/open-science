@@ -498,7 +498,7 @@ optional-seam pattern.
 **Type:** workaround
 **Status:** active
 **Evidence:** inferred
-**Source:** dev/specs/spec-09.md Implementation Decisions ("Pricing and Manager Dashboard", "Shop & Order Conversation and Orders") and "Further Notes"; dev/system-design.md §6.1, §6.3 ("Publication"), and §11.3; dev/tickets/spec-09/ticket-01.md; `src/modules/ordering/index.ts` (`PriceVersion`, `PriceList`, `isExpandedPriceList`, `validateExpandedPriceList`, `validatePriceList`, `createPricing.publish`); `src/app/adapters/postgres.ts` (`PRICE_VERSION_COLUMNS`, `mapPriceVersion`, `createPricingRepository.commitPublication`); `src/db/migrations/0003_five_degree_pricing.sql`; `src/app/server.ts` (`hasExpandedSubmission`, price POST route); tests/tdd/spec-09-ticket-01-harness.ts, tests/tdd/spec-09-ticket-01-test-01.ts, tests/tdd/spec-09-ticket-01-test-04.ts; commits 689f334 and a7ed4fb
+**Source:** dev/specs/spec-09.md Implementation Decisions ("Pricing and Manager Dashboard", "Shop & Order Conversation and Orders") and "Further Notes"; dev/system-design.md §6.1, §6.3 ("Publication"), and §11.3; dev/tickets/spec-09/ticket-01.md and ticket-02.md; `src/modules/ordering/index.ts` (`PriceVersion`, `PriceList`, `isExpandedPriceList`, `validateExpandedPriceList`, `validatePriceList`, `createPricing.publish`); `src/app/adapters/postgres.ts` (`PRICE_VERSION_COLUMNS`, `mapPriceVersion`, `createPricingRepository.commitPublication`); `src/db/migrations/0003_five_degree_pricing.sql`; `src/app/server.ts` (`allowsLegacyForm`, `hasExpandedSubmission`, price POST route); tests/tdd/spec-09-ticket-01-harness.ts, tests/tdd/spec-09-ticket-01-test-01.ts, tests/tdd/spec-09-ticket-01-test-04.ts, tests/tdd/spec-09-ticket-02-test-01.ts; commits 689f334, a7ed4fb, b2e6383, and 40bf688
 **Revisit when:** earlier two-Degree harnesses stop constructing legacy price shapes, preserved legacy rows are converted, or every price publication must supply five Degrees at the domain boundary
 
 `PriceVersion` and `PriceList` keep `professionalBase` and `clinicalBase` required and add
@@ -509,10 +509,12 @@ the fee, rejecting partial shapes, non-even bases or surcharge, unsafe integers,
 half, base-plus-surcharge half, or whole Revision Fee outside the invoice limits, including for
 disabled Degrees. `Pricing.publish` writes expanded fields only when the submission uses that
 shape and compares them in form-ID replay only for expanded submissions; the PostgreSQL adapter
-maps each nullable column to an optional field and writes null for absent legacy fields, and the
-dashboard POST chooses the expanded parser only when an expanded field name is present. Migration
-0003 adds the nullable named columns and a CHECK allowing either all eight expanded fields absent
-or all present with valid bases, plus a trigger rejecting new rows that omit them.
+maps each nullable column to an optional field and writes null for absent legacy fields. The
+dashboard POST uses the expanded parser whenever current pricing is expanded or an expanded
+field name is present, and accepts the legacy four-field payload only while current pricing is
+absent or legacy. Migration 0003 adds the nullable named columns and a CHECK allowing either all
+eight expanded fields absent or all present with valid bases, plus a trigger rejecting new rows
+that omit them.
 
 **Reason:** spec-09 adds five independent Degrees and availability switches without breaking the
 existing spec-02/spec-08 price rows, frozen `quote_version`/`fee_version` references, earlier
@@ -520,8 +522,10 @@ ticket harnesses, or tests that build two-Degree price lists. Optional domain fi
 callers keep compiling and let old rows remain unchanged; validating any expanded submission as a
 complete shape prevents a published or historical row from having a missing base or switch that
 would make paused and absent rates indistinguishable, while keeping legacy validation for the old
-two-field payload. The database shape check and insert trigger enforce the same boundary for
-direct SQL writes and future publications.
+two-field payload only while current prices remain legacy. Gating legacy submission on current
+pricing prevents a four-field save from omitting the expanded shape once it is live. The database
+shape check and insert trigger enforce the same boundary for direct SQL writes and future
+publications.
 
 **Rejected alternative:** make the five bases and switches required on `PriceVersion` and
 `PriceList` and migrate every earlier harness, seed, and test to the expanded shape, or fill

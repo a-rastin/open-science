@@ -61,7 +61,7 @@ name: index
 ## M
 
 - [manager-auth.md](manager-auth.md) — challenge persistence before link delivery, in-memory forwarded-IP rate limiting, logout flash cookie, and single-session logout
-- [manager-dashboard.md](manager-dashboard.md) — optional Orders, Payments, Deliverables, Operations (accept, cancel, and upload), and Pricing publication server dependencies for earlier ticket harnesses, price history paged by an exclusive version cursor with the editor kept on current prices and a fresh form ID, and an expanded five-Degree price editor and history separating unavailable legacy fields from paused Degrees
+- [manager-dashboard.md](manager-dashboard.md) — optional Orders, Payments, Deliverables, Operations (accept, cancel, and upload), and Pricing publication server dependencies for earlier ticket harnesses, price history paged by an exclusive version cursor with the editor kept on current prices and a fresh form ID, and an expanded five-Degree price editor and history separating unavailable legacy fields from paused Degrees, showing an all-paused alert and accepting legacy four-field saves only while current pricing is unexpanded
 
 ## N
 
