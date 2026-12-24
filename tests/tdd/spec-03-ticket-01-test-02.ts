@@ -59,7 +59,17 @@ describe("spec-03-ticket-01 manager login HTTP edge", () => {
     expect(world.gateway.messages).toHaveLength(1);
     expect(world.gateway.messages[0].chatId).toBe(managerChatId);
     expect(world.gateway.messages[0].text).toContain(expectedLink);
+    expect(world.gateway.messages[0].disableWebPagePreview).toBe(true);
     expect(response.headers["set-cookie"]).toBeUndefined();
+  });
+
+  it("disables Telegram link previews so the preview fetch cannot consume the one-time login token before the Manager clicks", async () => {
+    const world = createTestWorld({ tokens: ["raw-login-token"] });
+
+    await postLoginRequest(world.app, DEFAULT_IP);
+
+    expect(world.gateway.messages).toHaveLength(1);
+    expect(world.gateway.messages[0].disableWebPagePreview).toBe(true);
   });
 
   it("uses the configured LOGIN_CHALLENGE_TTL_SECONDS for challenges created through the HTTP request", async () => {

@@ -40,7 +40,11 @@ import {
 } from "../modules/deliverables/index";
 
 export interface ServerGateway {
-  sendMessage(input: { chatId: string; text: string }): Promise<{ messageId: number }>;
+  sendMessage(input: {
+    chatId: string;
+    text: string;
+    disableWebPagePreview?: boolean;
+  }): Promise<{ messageId: number }>;
 }
 
 export interface ServerClock {
@@ -444,6 +448,7 @@ export function createServer({
       await gateway.sendMessage({
         chatId: config.telegramManagerChatId,
         text: `لینک ورود مدیر:\n${link}`,
+        disableWebPagePreview: true,
       });
     } catch {
       return render(

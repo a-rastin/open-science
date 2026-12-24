@@ -86,6 +86,7 @@ export class FakeGateway {
         chatId: input.chatId,
         text: input.text,
         replyMarkup: input.replyMarkup,
+        disableWebPagePreview: input.disableWebPagePreview,
       }),
     );
     if (this.sendError) throw this.sendError;
@@ -94,6 +95,7 @@ export class FakeGateway {
         chatId: input.chatId,
         text: input.text,
         replyMarkup: input.replyMarkup,
+        disableWebPagePreview: input.disableWebPagePreview,
       }),
     );
     return { messageId: this.messages.length };

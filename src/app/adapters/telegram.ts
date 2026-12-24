@@ -9,6 +9,7 @@ export interface TelegramBotGateway extends OperationsGateway {
     chatId: string;
     text: string;
     replyMarkup?: ReplyMarkup;
+    disableWebPagePreview?: boolean;
   }): Promise<{ messageId: number }>;
   sendDocument(
     input:
@@ -142,6 +143,7 @@ export function createTelegramBotGateway({
         text: input.text,
       };
       if (input.replyMarkup) body.reply_markup = input.replyMarkup;
+      if (input.disableWebPagePreview) body.disable_web_page_preview = true;
       const result = await callJson("sendMessage", body);
       if (typeof result?.message_id !== "number") {
         throw new TelegramError(0, "Telegram sendMessage returned no message_id", {
