@@ -321,3 +321,33 @@ offers retired through a switch, but another write that changes the Draft's Degr
 pending offer row still matches would slip through; pair-only comparison cannot distinguish
 Degrees with equal totals; an Operations-only check races a Degree change committed before the
 Order lock is taken.
+
+## Repeatable intake upgrade retires obsolete Major menu jobs and resumes unfinished Major as text
+
+**Id:** f8dbfe5e-7762-4e3c-acea-03a132488f71
+**Type:** decision
+**Status:** active
+**Evidence:** inferred
+**Source:** dev/specs/spec-09.md "Further Notes"; dev/system-design.md §11.3 ("Intake conversion"); dev/tickets/spec-09/ticket-08.md; `README.md` ("Intake conversion and cutover rehearsal"); `src/ops/intake-upgrade.ts` (`runIntakeUpgrade`, `isObsoleteMajorMenuJob`, `containsMajorCallback`); `src/app/adapters/postgres.ts` (`createJobSchedulerStore.retire`); `src/app/operations/index.ts` (`MAJOR_PROMPT_FIVE_DEGREES`, `major:` callback rejection under expanded pricing); tests/tdd/spec-09-ticket-08-test-02.ts; commit a3ece2c
+**Revisit when:** old Major menu messages are no longer deliverable, conversations can resend prompts without a job queue, or Major accepts callbacks again
+
+The upgrade scans `telegram.send_message` jobs and retires active ones when their payload text matches the legacy Major menu prompt or any `replyMarkup` callback starts with `major:`. Retirement marks the job `done` with `completedAt` set and lock/error cleared rather than deleting it; unrelated jobs and already `done` or `failed` jobs are left unchanged. For each conversation at `major` whose Draft still has `major = null`, it schedules one text-only prompt using dedupeKey `intake-upgrade:major:<chat>` without changing the conversation step or Draft. Old `major:` callbacks receive the stale-callback response once expanded pricing is live, and the next text answer advances to Title.
+
+**Reason:** spec-09 requires retiring obsolete menu jobs and moving unfinished Major prompts to text intake while preserving saved answers and Drafts. Inferred: retiring by terminal state stops the old keyboard message from being sent while keeping the job row and its dedupe key instead of erasing scheduler history; the fixed dedupe key makes repeated upgrade runs schedule at most one replacement prompt; and leaving the conversation at `major` lets the existing text handler resume at the first missing answer without restarting intake. Old menu buttons cannot save a catalogue code because the callback branch rejects `major:` when expanded pricing is active.
+
+**Rejected alternative:** unknown. No source records a considered alternative; deleting obsolete jobs or resetting affected conversations to Degree was not chosen.
+
+## Upgrade refreshes only unbound complete Draft offers that are stale, leaving quoted Drafts frozen
+
+**Id:** e193721c-0e0e-477d-984d-08f55687e71e
+**Type:** decision
+**Status:** active
+**Evidence:** inferred
+**Source:** dev/specs/spec-09.md "Further Notes"; dev/system-design.md §11.3 ("Intake conversion"); dev/tickets/spec-09/ticket-08.md; `README.md` ("Intake conversion and cutover rehearsal"); `src/ops/intake-upgrade.ts` (`isCompleteUnquotedDraft`, Rush refresh branch); tests/tdd/spec-09-ticket-08-test-03.ts; commits 6e18c77 and a3ece2c
+**Revisit when:** quoted Drafts can be repriced, unbound offers can be refreshed without changing the conversation offer ID, or pending prompt dedupe keys change
+
+For conversations at `rush`, the upgrade refreshes only when the referenced Order is a Draft with University, Degree, Major, and Title present and all Rush and quote amount fields null. It skips the refresh when the conversation already stores a pending offer whose ID, Pricing options version, and Degree match; otherwise it saves a fresh offer UUID, version, and Degree, then schedules a Rush prompt with fresh `rush:<offerId>` buttons under dedupeKey `intake-upgrade:rush:<chat>`. Quoted Drafts and conversations without a complete unquoted Draft are skipped entirely; no invoice or obligation job is created.
+
+**Reason:** spec-09 and system-design §11.3 require refreshing unbound offers while never reopening a Quote. An unbound Rush offer has no frozen obligation, so replacing its offer UUID at current Pricing (including last-enabled pricing for a paused saved Degree through `Pricing.options`) lets old buttons become stale while fresh buttons bind current rates. Inferred: checking both the stored offer version and Degree avoids overwriting an already-current offer and makes reruns preserve conversation state and avoid duplicate pending prompts. A quoted Draft's split and Quote are frozen, so refreshing it would contradict the frozen-Quote rule and could alter a Customer's bill.
+
+**Rejected alternative:** refresh every conversation parked at Rush regardless of quote state, issue a new offer on every upgrade run, or leave stale unbound offers untouched. These alternatives are inferred from the spec constraints rather than recorded as considered options: refreshing quoted Drafts violates "never reopen a Quote"; unconditional replacement duplicates pending work on reruns and invalidates fresh offers; leaving stale offers binds against an obsolete price list instead of current Pricing.

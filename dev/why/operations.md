@@ -234,3 +234,19 @@ seeding would hide a missing pointer and could overwrite Manager publications or
 **Reason:** the migration is forward-only and must upgrade databases that already hold two-Degree Orders, so the SQL comment records altering the existing table to keep legacy values intact until the interruption-conversion migration runs. Expanding the constraints and adding a free-text check lets five-Degree and free-text intake run before the offline cutover, while the separate ticket-08 stopped-writer conversion owns mapping legacy codes, retiring obsolete jobs, and handling interrupted conversations under a verified backup.
 
 **Rejected alternative:** create a replacement Orders table and copy rows into it, which the migration comment rejects because it would not keep legacy values intact until the interruption-conversion migration runs. Rewriting legacy codes in this migration does not appear in the source as a considered option; spec-09 and system-design §11.3 place the mapping in the stopped-writer intake cutover.
+
+## Legacy Major cutover maps Orders in place while a repeatable application upgrade handles jobs and conversations
+
+**Id:** 04550313-d084-4eb6-af0e-b66dc6d5a39e
+**Type:** decision
+**Type:** constraint
+**Status:** active
+**Evidence:** inferred
+**Source:** dev/specs/spec-09.md "Further Notes"; dev/system-design.md §11.3 ("Intake conversion"); dev/tickets/spec-09/ticket-08.md; `README.md` ("Intake conversion and cutover rehearsal"); `src/db/migrations/0006_convert_legacy_major.sql`; `src/ops/intake-upgrade.ts` (`runIntakeUpgrade`); `src/app/adapters/postgres.ts` (`createConversationStore.listAll`, `createJobSchedulerStore.listAll`, `createJobSchedulerStore.retire`); tests/tdd/spec-09-ticket-08-test-01.ts, tests/tdd/spec-09-ticket-08-test-04.ts, tests/tdd/spec-09-ticket-08-test-05.ts; commits 6e18c77 and a3ece2c
+**Revisit when:** the cutover no longer needs a repeatable post-migration pass, Pricing or Telegram prompt copy can be evaluated inside SQL, or legacy Orders no longer need in-place preservation
+
+`0006_convert_legacy_major.sql` is a forward-only `UPDATE orders` that maps the five legacy Major codes to their Persian labels and leaves every other column untouched; rerunning it skips already-converted labels because the `CASE` and `WHERE` match only legacy codes. `runIntakeUpgrade` performs a second idempotent pass through the Orders repository for the same mappings, then retires obsolete Major menu jobs, resumes unfinished Major conversations as text, and refreshes stale unbound Rush offers. The README runbook runs migrations once as a one-off step, then runs the repeatable upgrade with writers stopped on a disposable PostgreSQL copy, and keeps the SQL rehearsals manual per System Design §2.6.
+
+**Reason:** confirmed: spec-09, system design §11.3, and the ticket require preserving missing answers, saved Degrees, frozen Quote fields, and unrelated details while converting legacy codes, and explicitly forbid deleting Orders to pass spec-11's separate stopped-writer empty-Orders check. Inferred: the split keeps the pure row mapping in a forward-only migration while the repeatable pass uses the Orders, conversation, job, and Pricing interfaces plus the existing Persian Rush prompt and keyboard helpers instead of duplicating those rules in SQL; reruns are safe because converted labels no longer match and pending work uses fixed dedupe keys.
+
+**Rejected alternative:** delete or truncate Orders so later checks see an empty table, or map Major values by recreating the Orders table; the ticket and spec forbid erasing Orders, and the earlier 0004 migration already chose in-place alteration. No source records a considered alternative to splitting the SQL mapping from the repeatable application upgrade.
