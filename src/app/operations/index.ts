@@ -374,6 +374,17 @@ function revisionFeePayKeyboard(requestId: string): ReplyMarkup {
   };
 }
 
+function isUnquotedDraft(order: Order): boolean {
+  return (
+    order.state === "draft" &&
+    order.rush === null &&
+    order.quoteVersion === null &&
+    order.totalStars === null &&
+    order.depositStars === null &&
+    order.finalPaymentStars === null
+  );
+}
+
 function orderActionsKeyboard(
   order: Order,
   hasReleasedDeliverable = false,
@@ -384,6 +395,14 @@ function orderActionsKeyboard(
   if (order.state === "draft") {
     rows.push([{ text: "ادامهٔ سفارش", callback_data: `order:resume:${order.id}` }]);
     rows.push([{ text: "لغو پیش‌نویس", callback_data: `order:cancel:${order.id}` }]);
+    if (isUnquotedDraft(order) && order.degree !== null) {
+      rows.push([
+        {
+          text: "تغییر مقطع تحصیلی",
+          callback_data: `order:switch:${order.id}`,
+        },
+      ]);
+    }
   }
   if (order.state === "draft" || order.state === "awaiting_acceptance") {
     rows.push([{ text: "ویرایش عنوان", callback_data: `order:edit:${order.id}` }]);
@@ -682,7 +701,7 @@ export function createOperations({
 
   async function chooseDegree(chatId: string, draftOrderId: string, degree: string) {
     let result:
-      | { kind: "selected"; degree: Degree }
+      | { kind: "selected"; degree: Degree; next: "major" | "title" | "rush" }
       | { kind: "disabled"; degrees: Degree[] }
       | { kind: "stale" };
     try {
@@ -706,13 +725,16 @@ export function createOperations({
         if (
           !locked ||
           locked.customerPhone !== customer.phone ||
-          locked.state !== "draft"
+          !isUnquotedDraft(locked)
         ) {
           return { kind: "stale" as const };
         }
         const selected = degree as Degree;
+        let updated: Order;
         try {
-          await scope.orders.updateDraft(draftOrderId, { degree: selected });
+          updated = await scope.orders.updateDraft(draftOrderId, {
+            degree: selected,
+          });
         } catch (error) {
           if (isDomainError(error, "DEGREE_DISABLED")) {
             const degrees = await scope.orders.enabledDegrees();
@@ -720,12 +742,23 @@ export function createOperations({
           }
           throw error;
         }
-        await scope.conversations.save({
-          chatId,
-          step: "major",
-          draftOrderId,
-        });
-        return { kind: "selected" as const, degree: selected };
+        if (updated.major === null) {
+          await scope.conversations.save({
+            chatId,
+            step: "major",
+            draftOrderId,
+          });
+          return { kind: "selected" as const, degree: selected, next: "major" };
+        }
+        if (updated.title === null) {
+          await scope.conversations.save({
+            chatId,
+            step: "title",
+            draftOrderId,
+          });
+          return { kind: "selected" as const, degree: selected, next: "title" };
+        }
+        return { kind: "selected" as const, degree: selected, next: "rush" };
       });
     } catch (error) {
       if (isDomainError(error, "PRICING_UNAVAILABLE")) {
@@ -764,12 +797,23 @@ export function createOperations({
       );
       return;
     }
-    await askMajor(chatId, draftOrderId, result.degree);
+    if (result.next === "major") {
+      await askMajor(chatId, draftOrderId, result.degree);
+      return;
+    }
+    if (result.next === "title") {
+      await askTitle(chatId, draftOrderId);
+      return;
+    }
+    await askRushOffer(chatId, draftOrderId);
   }
 
   async function submitMajor(chatId: string, draftOrderId: string, major: string) {
+    let updated: Order;
     try {
-      await uow.run((scope) => scope.orders.updateDraft(draftOrderId, { major }));
+      updated = await uow.run((scope) =>
+        scope.orders.updateDraft(draftOrderId, { major }),
+      );
     } catch (error) {
       if (!isDomainError(error, "INVALID_INPUT")) throw error;
       await send(chatId, INVALID_INPUT_MESSAGE);
@@ -780,6 +824,10 @@ export function createOperations({
       return;
     }
 
+    if (updated.title !== null) {
+      await askRushOffer(chatId, draftOrderId);
+      return;
+    }
     await askTitle(chatId, draftOrderId);
   }
 
@@ -1619,6 +1667,16 @@ export function createOperations({
     }
   }
 
+  async function startDegreeSwitch(chatId: string, orderId: string) {
+    const owned = await loadOwnedOrder(chatId, orderId);
+    if (!owned) return;
+    if (!isUnquotedDraft(owned.order)) {
+      await send(chatId, STALE_CALLBACK_MESSAGE);
+      return;
+    }
+    await askDegree(chatId, orderId);
+  }
+
   async function resumeOrder(chatId: string, orderId: string) {
     const owned = await loadOwnedOrder(chatId, orderId);
     if (!owned) return;
@@ -2049,6 +2107,8 @@ export function createOperations({
         await showOrderDetail(chatId, orderId);
       } else if (action === "resume") {
         await resumeOrder(chatId, orderId);
+      } else if (action === "switch") {
+        await startDegreeSwitch(chatId, orderId);
       } else if (action === "cancel") {
         await cancelDraftOrder(chatId, orderId);
       } else if (action === "edit") {

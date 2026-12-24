@@ -325,6 +325,15 @@ function baseForDegree(version: PriceVersion, degree: Degree): number {
   return base;
 }
 
+function degreeEnabledInVersion(version: PriceVersion, degree: Degree): boolean {
+  if (!Object.hasOwn(DEGREE_LABELS, degree)) return false;
+  if (!isExpandedVersion(version)) {
+    return (LEGACY_DEGREE_ORDER as readonly string[]).includes(degree);
+  }
+  const fields = DEGREE_PRICE_FIELDS[degree];
+  return version[fields.enabled] === true;
+}
+
 function enabledDegreesForVersion(version: PriceVersion): Degree[] {
   if (!isExpandedVersion(version)) return [...LEGACY_DEGREE_ORDER];
   const degrees: Degree[] = [];
@@ -622,6 +631,29 @@ export function createPricing(options?: PricingOptions): Pricing {
     }
     return current;
   }
+  async function resolveDegreeOptions(
+    pointer: PriceVersion,
+    degree: Degree,
+  ): Promise<PriceOptions> {
+    if (!Object.hasOwn(DEGREE_LABELS, degree)) {
+      throw new DomainError("INVALID_INPUT", "مقطع تحصیلی معتبر نیست.");
+    }
+    if (degreeEnabledInVersion(pointer, degree)) {
+      return optionsFromVersion(pointer, degree);
+    }
+    const versions = await repository.listVersions();
+    const source = versions
+      .filter(
+        (row) =>
+          row.version <= pointer.version &&
+          degreeEnabledInVersion(row, degree),
+      )
+      .sort((left, right) => right.version - left.version)[0];
+    if (!source) {
+      throw new DomainError("PRICING_UNAVAILABLE", "قیمت‌ها در دسترس نیستند.");
+    }
+    return optionsFromVersion(source, degree);
+  }
   async function getIntakeStatus(): Promise<{ paused: boolean; expanded: boolean }> {
     const current = await currentVersionShared();
     const expanded = current.subspecialtyBase !== undefined;
@@ -642,8 +674,14 @@ export function createPricing(options?: PricingOptions): Pricing {
     return { version: current.version, ...quoteFromVersion(current, input) };
   }
   async function priceOptions(degree: Degree): Promise<PriceOptions> {
-    const current = await currentVersion();
-    return optionsFromVersion(current, degree);
+    const pointer =
+      typeof repository.lockCurrentForShare === "function"
+        ? await repository.lockCurrentForShare()
+        : await repository.getCurrent();
+    if (!pointer) {
+      throw new DomainError("PRICING_UNAVAILABLE", "قیمت‌ها در دسترس نیستند.");
+    }
+    return resolveDegreeOptions(pointer, degree);
   }
   async function enabledDegrees(): Promise<Degree[]> {
     const current = await currentVersionShared();
@@ -661,7 +699,7 @@ export function createPricing(options?: PricingOptions): Pricing {
     if (!current) {
       throw new DomainError("PRICING_UNAVAILABLE", "قیمت‌ها در دسترس نیستند.");
     }
-    const currentOptions = optionsFromVersion(current, degree);
+    const currentOptions = await resolveDegreeOptions(current, degree);
     const shown = await repository.getVersion(shownVersion);
     if (!shown) return { kind: "changed", options: currentOptions };
     const displayed = optionsFromVersion(shown, degree);
