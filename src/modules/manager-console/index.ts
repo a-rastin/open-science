@@ -88,6 +88,35 @@ export const PRICE_FIELD_LABELS: Record<PriceAmountField, string> = {
   revision_fee: "هزینهٔ بازنگری",
 };
 
+export const PRICE_DEGREES = [
+  { prefix: "subspecialty", label: "دکتری فوق تخصصی بالینی" },
+  { prefix: "clinical", label: "دکتری تخصصی بالینی" },
+  { prefix: "professional", label: "دکتری حرفه‌ای" },
+  { prefix: "phd", label: "PhD" },
+  { prefix: "masters", label: "کارشناسی ارشد" },
+] as const;
+
+export type PriceDegreePrefix = (typeof PRICE_DEGREES)[number]["prefix"];
+
+export const PRICE_EDITOR_AMOUNT_FIELDS = [
+  ...PRICE_DEGREES.map((entry) => `${entry.prefix}_base`),
+  "rush_surcharge",
+  "revision_fee",
+] as const;
+
+export type PriceEditorAmountField =
+  (typeof PRICE_EDITOR_AMOUNT_FIELDS)[number];
+
+export const PRICE_EDITOR_FIELD_LABELS: Record<PriceEditorAmountField, string> = {
+  subspecialty_base: "دکتری فوق تخصصی بالینی",
+  clinical_base: "دکتری تخصصی بالینی",
+  professional_base: "دکتری حرفه‌ای",
+  phd_base: "PhD",
+  masters_base: "کارشناسی ارشد",
+  rush_surcharge: "هزینهٔ اضافی سفارش فوری",
+  revision_fee: "هزینهٔ بازنگری",
+};
+
 export function normalizeStarAmount(raw: string): number | null {
   if (typeof raw !== "string" || raw.length === 0) return null;
   let ascii = "";

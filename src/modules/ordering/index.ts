@@ -161,6 +161,14 @@ export interface PriceVersion {
   version: number;
   professionalBase: number;
   clinicalBase: number;
+  subspecialtyBase?: number;
+  phdBase?: number;
+  mastersBase?: number;
+  subspecialtyEnabled?: boolean;
+  clinicalEnabled?: boolean;
+  professionalEnabled?: boolean;
+  phdEnabled?: boolean;
+  mastersEnabled?: boolean;
   rushSurcharge: number;
   revisionFee: number;
   publishedAt: Date;
@@ -201,6 +209,14 @@ export type PricingChoice<T> =
 export interface PriceList {
   professionalBase: number;
   clinicalBase: number;
+  subspecialtyBase?: number;
+  phdBase?: number;
+  mastersBase?: number;
+  subspecialtyEnabled?: boolean;
+  clinicalEnabled?: boolean;
+  professionalEnabled?: boolean;
+  phdEnabled?: boolean;
+  mastersEnabled?: boolean;
   rushSurcharge: number;
   revisionFee: number;
 }
@@ -307,10 +323,99 @@ const DEFAULT_INVOICE_LIMITS: InvoiceLimits = {
 const UUID_V4_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
+function isExpandedPriceList(prices: PriceList): boolean {
+  return (
+    prices.subspecialtyBase !== undefined ||
+    prices.phdBase !== undefined ||
+    prices.mastersBase !== undefined ||
+    prices.subspecialtyEnabled !== undefined ||
+    prices.clinicalEnabled !== undefined ||
+    prices.professionalEnabled !== undefined ||
+    prices.phdEnabled !== undefined ||
+    prices.mastersEnabled !== undefined
+  );
+}
+
+function validateExpandedPriceList(
+  prices: PriceList,
+  limits: InvoiceLimits,
+): PriceListErrors {
+  const errors: PriceListErrors = {};
+  const validBase = (value: unknown) =>
+    typeof value === "number" &&
+    Number.isSafeInteger(value) &&
+    value > 0 &&
+    value % 2 === 0;
+  const validSurcharge = (value: unknown) =>
+    typeof value === "number" &&
+    Number.isSafeInteger(value) &&
+    value >= 0 &&
+    value % 2 === 0;
+  const validFee = (value: unknown) =>
+    typeof value === "number" && Number.isSafeInteger(value) && value > 0;
+  const inLimits = (value: number) =>
+    value >= limits.minStars && value <= limits.maxStars;
+  const bases = [
+    ["subspecialtyBase", prices.subspecialtyBase],
+    ["clinicalBase", prices.clinicalBase],
+    ["professionalBase", prices.professionalBase],
+    ["phdBase", prices.phdBase],
+    ["mastersBase", prices.mastersBase],
+  ] as const;
+
+  for (const [field, base] of bases) {
+    if (typeof base !== "number" || !validBase(base)) {
+      errors[field] = "مبلغ پایه باید عددی زوج و بزرگ‌تر از صفر باشد.";
+    } else if (!inLimits(base / 2)) {
+      errors[field] = "مبلغ پایه با محدودهٔ مجاز پرداخت تلگرام سازگار نیست.";
+    }
+  }
+  if (!validSurcharge(prices.rushSurcharge)) {
+    errors.rushSurcharge = "هزینهٔ اضافی سفارش فوری باید عددی زوج و نامنفی باشد.";
+  }
+  if (!validFee(prices.revisionFee)) {
+    errors.revisionFee = "هزینهٔ بازنگری باید عددی بزرگ‌تر از صفر باشد.";
+  }
+  const switches = [
+    ["subspecialtyEnabled", prices.subspecialtyEnabled],
+    ["clinicalEnabled", prices.clinicalEnabled],
+    ["professionalEnabled", prices.professionalEnabled],
+    ["phdEnabled", prices.phdEnabled],
+    ["mastersEnabled", prices.mastersEnabled],
+  ] as const;
+  for (const [field, enabled] of switches) {
+    if (typeof enabled !== "boolean") {
+      errors[field] = "وضعیت فعال بودن مقطع تحصیلی باید مشخص باشد.";
+    }
+  }
+  if (validSurcharge(prices.rushSurcharge)) {
+    for (const [, base] of bases) {
+      if (typeof base !== "number" || !validBase(base)) continue;
+      const total = base + prices.rushSurcharge;
+      if (!Number.isSafeInteger(total)) {
+        errors.rushSurcharge =
+          "مجموع مبلغ پایه و هزینهٔ اضافی بیش از حد مجاز است.";
+        continue;
+      }
+      if (!inLimits(total / 2)) {
+        errors.rushSurcharge =
+          "هزینهٔ اضافی سفارش فوری با محدودهٔ مجاز پرداخت تلگرام سازگار نیست.";
+      }
+    }
+  }
+  if (validFee(prices.revisionFee) && !inLimits(prices.revisionFee)) {
+    errors.revisionFee = "هزینهٔ بازنگری با محدودهٔ مجاز پرداخت تلگرام سازگار نیست.";
+  }
+  return errors;
+}
+
 export function validatePriceList(
   prices: PriceList,
   limits: InvoiceLimits,
 ): PriceListErrors {
+  if (isExpandedPriceList(prices)) {
+    return validateExpandedPriceList(prices, limits);
+  }
   const errors: PriceListErrors = {};
   const validBase = (value: number) =>
     Number.isSafeInteger(value) && value > 0 && value % 2 === 0;
@@ -494,6 +599,7 @@ export function createPricing(options?: PricingOptions): Pricing {
       if (!current) {
         throw new DomainError("PRICING_UNAVAILABLE", "قیمت‌ها در دسترس نیستند.");
       }
+      const expanded = isExpandedPriceList(prices);
       const existing = await repo.findByFormId(formId);
       if (existing) {
         const same =
@@ -501,17 +607,39 @@ export function createPricing(options?: PricingOptions): Pricing {
           existing.professionalBase === prices.professionalBase &&
           existing.clinicalBase === prices.clinicalBase &&
           existing.rushSurcharge === prices.rushSurcharge &&
-          existing.revisionFee === prices.revisionFee;
+          existing.revisionFee === prices.revisionFee &&
+          (!expanded ||
+            (existing.subspecialtyBase === prices.subspecialtyBase &&
+              existing.phdBase === prices.phdBase &&
+              existing.mastersBase === prices.mastersBase &&
+              existing.subspecialtyEnabled === prices.subspecialtyEnabled &&
+              existing.clinicalEnabled === prices.clinicalEnabled &&
+              existing.professionalEnabled === prices.professionalEnabled &&
+              existing.phdEnabled === prices.phdEnabled &&
+              existing.mastersEnabled === prices.mastersEnabled));
         if (same) return existing;
         throw new DomainError(
           "PRICE_FORM_CONFLICT",
           "این فرم قبلاً با مقادیر متفاوتی ثبت شده است.",
         );
       }
+      const expandedFields = expanded
+        ? {
+            subspecialtyBase: prices.subspecialtyBase as number,
+            phdBase: prices.phdBase as number,
+            mastersBase: prices.mastersBase as number,
+            subspecialtyEnabled: prices.subspecialtyEnabled as boolean,
+            clinicalEnabled: prices.clinicalEnabled as boolean,
+            professionalEnabled: prices.professionalEnabled as boolean,
+            phdEnabled: prices.phdEnabled as boolean,
+            mastersEnabled: prices.mastersEnabled as boolean,
+          }
+        : {};
       const next: PriceVersion = {
         version: current.version + 1,
         professionalBase: prices.professionalBase,
         clinicalBase: prices.clinicalBase,
+        ...expandedFields,
         rushSurcharge: prices.rushSurcharge,
         revisionFee: prices.revisionFee,
         publishedAt: clock.now(),

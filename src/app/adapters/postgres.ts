@@ -71,7 +71,7 @@ const REVISION_COLUMNS =
   "id, order_id, status, content_text, docx_file_id, docx_file_unique_id, docx_file_name, docx_file_size, docx_updated_at, fee_required, fee_stars, fee_version, charge_kind, confirmed_at, fulfilled_at, withdrawn_at, turnaround_deadline_at, deadline_missed_at, created_at, updated_at";
 
 const PRICE_VERSION_COLUMNS =
-  "version, professional_base, clinical_base, rush_surcharge, revision_fee, published_at, manager_chat_id, form_id";
+  "version, professional_base, clinical_base, subspecialty_base, phd_base, masters_base, subspecialty_enabled, clinical_enabled, professional_enabled, phd_enabled, masters_enabled, rush_surcharge, revision_fee, published_at, manager_chat_id, form_id";
 
 const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -250,7 +250,7 @@ function orderInsertValues(order: Order): unknown[] {
 }
 
 function mapPriceVersion(row: any): PriceVersion {
-  return {
+  const mapped: PriceVersion = {
     version: integer(row.version),
     professionalBase: integer(row.professional_base),
     clinicalBase: integer(row.clinical_base),
@@ -266,6 +266,37 @@ function mapPriceVersion(row: any): PriceVersion {
         ? null
         : String(row.form_id),
   };
+  if (row.subspecialty_base !== null && row.subspecialty_base !== undefined) {
+    mapped.subspecialtyBase = integer(row.subspecialty_base);
+  }
+  if (row.phd_base !== null && row.phd_base !== undefined) {
+    mapped.phdBase = integer(row.phd_base);
+  }
+  if (row.masters_base !== null && row.masters_base !== undefined) {
+    mapped.mastersBase = integer(row.masters_base);
+  }
+  if (
+    row.subspecialty_enabled !== null &&
+    row.subspecialty_enabled !== undefined
+  ) {
+    mapped.subspecialtyEnabled = Boolean(row.subspecialty_enabled);
+  }
+  if (row.clinical_enabled !== null && row.clinical_enabled !== undefined) {
+    mapped.clinicalEnabled = Boolean(row.clinical_enabled);
+  }
+  if (
+    row.professional_enabled !== null &&
+    row.professional_enabled !== undefined
+  ) {
+    mapped.professionalEnabled = Boolean(row.professional_enabled);
+  }
+  if (row.phd_enabled !== null && row.phd_enabled !== undefined) {
+    mapped.phdEnabled = Boolean(row.phd_enabled);
+  }
+  if (row.masters_enabled !== null && row.masters_enabled !== undefined) {
+    mapped.mastersEnabled = Boolean(row.masters_enabled);
+  }
+  return mapped;
 }
 
 export function createPricingRepository(
@@ -332,9 +363,12 @@ export function createPricingRepository(
       await db.query(
         `WITH inserted AS (
           INSERT INTO price_versions (
-            version, professional_base, clinical_base, rush_surcharge, revision_fee,
+            version, professional_base, clinical_base,
+            subspecialty_base, phd_base, masters_base,
+            subspecialty_enabled, clinical_enabled, professional_enabled, phd_enabled, masters_enabled,
+            rush_surcharge, revision_fee,
             published_at, manager_chat_id, form_id
-          ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+          ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
           RETURNING version
         )
         UPDATE price_current SET version = (SELECT version FROM inserted) WHERE singleton = TRUE`,
@@ -342,6 +376,14 @@ export function createPricingRepository(
           version.version,
           version.professionalBase,
           version.clinicalBase,
+          version.subspecialtyBase ?? null,
+          version.phdBase ?? null,
+          version.mastersBase ?? null,
+          version.subspecialtyEnabled ?? null,
+          version.clinicalEnabled ?? null,
+          version.professionalEnabled ?? null,
+          version.phdEnabled ?? null,
+          version.mastersEnabled ?? null,
           version.rushSurcharge,
           version.revisionFee,
           version.publishedAt,

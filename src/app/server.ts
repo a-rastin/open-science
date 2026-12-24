@@ -12,6 +12,9 @@ import type { AppConfig } from "./config";
 import type { Logger } from "./logger";
 import {
   PRICE_AMOUNT_FIELDS,
+  PRICE_DEGREES,
+  PRICE_EDITOR_AMOUNT_FIELDS,
+  PRICE_EDITOR_FIELD_LABELS,
   PRICE_FIELD_LABELS,
   normalizeStarAmount,
   verifyCsrfToken,
@@ -959,15 +962,31 @@ ${confirmForm}
     rush_surcharge: "rushSurcharge",
     revision_fee: "revisionFee",
   };
-  const PRICE_LIST_TO_FORM: Record<keyof PriceList, PriceAmountField> = {
-    professionalBase: "professional_base",
+  const PRICE_LIST_TO_FORM: Record<string, string> = {
+    subspecialtyBase: "subspecialty_base",
     clinicalBase: "clinical_base",
+    professionalBase: "professional_base",
+    phdBase: "phd_base",
+    mastersBase: "masters_base",
+    subspecialtyEnabled: "subspecialty_enabled",
+    clinicalEnabled: "clinical_enabled",
+    professionalEnabled: "professional_enabled",
+    phdEnabled: "phd_enabled",
+    mastersEnabled: "masters_enabled",
     rushSurcharge: "rush_surcharge",
     revisionFee: "revision_fee",
   };
+  const PRICE_ERROR_FIELD_ORDER: readonly string[] = [
+    ...PRICE_EDITOR_AMOUNT_FIELDS,
+    ...PRICE_DEGREES.map((entry) => `${entry.prefix}_enabled`),
+  ];
+  const PRICE_ENABLED_FIELDS: readonly string[] = PRICE_DEGREES.map(
+    (entry) => `${entry.prefix}_enabled`,
+  );
   const PRICE_FORM_ID_PATTERN =
     /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
   const PRICE_HISTORY_PAGE_SIZE = 10;
+  const PRICE_UNAVAILABLE = "در دسترس نیست";
 
   function priceUnavailablePage(
     session: { csrfToken: string },
@@ -985,10 +1004,10 @@ ${confirmForm}
 
   function priceValidationErrorPage(
     generalErrors: string[],
-    fieldErrors: Partial<Record<PriceAmountField, string>>,
+    fieldErrors: Record<string, string>,
   ): InjectResponse {
     const items: string[] = [];
-    for (const field of PRICE_AMOUNT_FIELDS) {
+    for (const field of PRICE_ERROR_FIELD_ORDER) {
       const message = fieldErrors[field];
       if (message) {
         items.push(
@@ -1037,13 +1056,34 @@ ${confirmForm}
         ? `<p class="flash">نسخهٔ ثبت‌شده: <strong>${toPersianDigits(savedVersion)}</strong></p>\n`
         : "";
     const currentBlock = `<p>نسخهٔ جاری: <strong>${toPersianDigits(current.version)}</strong></p>`;
-    const fieldMarkup = PRICE_AMOUNT_FIELDS.map((field) => {
-      const value = current[PRICE_FORM_TO_LIST[field]];
+    const currentValues = current as unknown as Record<string, unknown>;
+    const degreeFieldMarkup = PRICE_DEGREES.map(({ prefix, label }) => {
+      const baseField = `${prefix}_base`;
+      const baseValue = currentValues[`${prefix}Base`];
+      const enabledValue = currentValues[`${prefix}Enabled`];
+      const enabled = typeof enabledValue === "boolean" ? enabledValue : true;
+      const display =
+        typeof baseValue === "number" ? toPersianDigits(baseValue) : "";
       return `<div class="field">
-<label for="${field}">${PRICE_FIELD_LABELS[field]} (ستاره)</label>
-<input id="${field}" name="${field}" type="text" inputmode="numeric" value="${toPersianDigits(value)}" required>
+<label for="${baseField}">${PRICE_EDITOR_FIELD_LABELS[baseField as keyof typeof PRICE_EDITOR_FIELD_LABELS]} (ستاره)</label>
+<input id="${baseField}" name="${baseField}" type="text" inputmode="numeric" value="${display}" required>
+<fieldset>
+<legend>${label}: وضعیت</legend>
+<label><input id="${prefix}_enabled_1" name="${prefix}_enabled" type="radio" value="1"${enabled ? " checked" : ""} required> فعال</label>
+<label><input id="${prefix}_enabled_0" name="${prefix}_enabled" type="radio" value="0"${enabled ? "" : " checked"} required> غیرفعال</label>
+</fieldset>
 </div>`;
-    }).join("\n");
+    });
+    const otherFieldMarkup = (["rush_surcharge", "revision_fee"] as const).map(
+      (field) => {
+        const value = currentValues[PRICE_FORM_TO_LIST[field]];
+        return `<div class="field">
+<label for="${field}">${PRICE_FIELD_LABELS[field]} (ستاره)</label>
+<input id="${field}" name="${field}" type="text" inputmode="numeric" value="${typeof value === "number" ? toPersianDigits(value) : ""}" required>
+</div>`;
+      },
+    );
+    const fieldMarkup = [...degreeFieldMarkup, ...otherFieldMarkup].join("\n");
     const olderThan =
       before === undefined
         ? editor.versions
@@ -1053,14 +1093,33 @@ ${confirmForm}
       const publisher = version.managerChatId
         ? `شناسهٔ مدیر: ${escapeHtml(toPersianDigits(version.managerChatId))}`
         : "راه‌اندازی اولیه";
+      const row = version as unknown as Record<string, unknown>;
+      const degreeSpans = PRICE_DEGREES.map(({ prefix, label }) => {
+        const value = row[`${prefix}Base`];
+        const rendered =
+          typeof value === "number"
+            ? toPersianDigits(value)
+            : PRICE_UNAVAILABLE;
+        return `<span>${label} (ستاره): ${rendered}</span>`;
+      }).join("\n");
+      const switchSpans = PRICE_DEGREES.map(({ prefix, label }) => {
+        const enabled = row[`${prefix}Enabled`];
+        const rendered =
+          typeof enabled === "boolean"
+            ? enabled
+              ? "فعال"
+              : "غیرفعال"
+            : PRICE_UNAVAILABLE;
+        return `<span>${label}: ${rendered}</span>`;
+      }).join("\n");
       return `<li>
 <span>نسخهٔ ${toPersianDigits(version.version)}</span>
 <span>${publisher}</span>
 <span>زمان انتشار: ${formatJalali(version.publishedAt)}</span>
-<span>${PRICE_FIELD_LABELS.professional_base}: ${toPersianDigits(version.professionalBase)} ستاره</span>
-<span>${PRICE_FIELD_LABELS.clinical_base}: ${toPersianDigits(version.clinicalBase)} ستاره</span>
-<span>${PRICE_FIELD_LABELS.rush_surcharge}: ${toPersianDigits(version.rushSurcharge)} ستاره</span>
-<span>${PRICE_FIELD_LABELS.revision_fee}: ${toPersianDigits(version.revisionFee)} ستاره</span>
+${degreeSpans}
+<span>${PRICE_EDITOR_FIELD_LABELS.rush_surcharge} (ستاره): ${toPersianDigits(version.rushSurcharge)}</span>
+<span>${PRICE_EDITOR_FIELD_LABELS.revision_fee} (ستاره): ${toPersianDigits(version.revisionFee)}</span>
+${switchSpans}
 </li>`;
     });
     const lastDisplayed = pageVersions.at(-1);
@@ -1111,12 +1170,20 @@ ${historyMarkup}
       );
     }
 
+    const expandedFields = new Set<string>([
+      ...PRICE_EDITOR_AMOUNT_FIELDS,
+      ...PRICE_ENABLED_FIELDS,
+    ]);
+    const legacyAmountFields = new Set<string>(PRICE_AMOUNT_FIELDS);
+    const hasExpandedSubmission = [...expandedFields].some(
+      (name) => !legacyAmountFields.has(name) && params.has(name),
+    );
     const generalErrors: string[] = [];
-    const fieldErrors: Partial<Record<PriceAmountField, string>> = {};
+    const fieldErrors: Record<string, string> = {};
     const allowedFields = new Set<string>([
       "form_id",
       "csrf_token",
-      ...PRICE_AMOUNT_FIELDS,
+      ...(hasExpandedSubmission ? expandedFields : PRICE_AMOUNT_FIELDS),
     ]);
     const extras = new Set(
       [...params.keys()].filter((key) => !allowedFields.has(key)),
@@ -1135,38 +1202,94 @@ ${historyMarkup}
       formId = formIds[0];
     }
 
-    const parsedAmounts: Partial<Record<PriceAmountField, number>> = {};
-    for (const field of PRICE_AMOUNT_FIELDS) {
-      const values = params.getAll(field);
-      if (values.length !== 1) {
-        fieldErrors[field] = `${PRICE_FIELD_LABELS[field]} باید دقیقاً یک بار وارد شود.`;
-        continue;
-      }
-      const value = normalizeStarAmount(values[0]);
-      if (value === null) {
-        fieldErrors[field] =
-          "مقدار واردشده باید فقط شامل رقم‌های فارسی یا انگلیسی باشد.";
-        continue;
-      }
-      parsedAmounts[field] = value;
-    }
-
     let prices: PriceList | null = null;
-    const allParsed = PRICE_AMOUNT_FIELDS.every(
-      (field) => parsedAmounts[field] !== undefined,
-    );
-    if (allParsed) {
-      prices = {
-        professionalBase: parsedAmounts.professional_base as number,
-        clinicalBase: parsedAmounts.clinical_base as number,
-        rushSurcharge: parsedAmounts.rush_surcharge as number,
-        revisionFee: parsedAmounts.revision_fee as number,
-      };
-      const calculationErrors = pricing.priceErrors(prices);
-      for (const [modelKey, message] of Object.entries(calculationErrors)) {
-        if (!message) continue;
-        const field = PRICE_LIST_TO_FORM[modelKey as keyof PriceList];
-        if (field && !fieldErrors[field]) fieldErrors[field] = message;
+    if (hasExpandedSubmission) {
+      const parsedAmounts: Record<string, number> = {};
+      for (const field of PRICE_EDITOR_AMOUNT_FIELDS) {
+        const values = params.getAll(field);
+        if (values.length !== 1) {
+          fieldErrors[field] = `${PRICE_EDITOR_FIELD_LABELS[field]} باید دقیقاً یک بار وارد شود.`;
+          continue;
+        }
+        const value = normalizeStarAmount(values[0]);
+        if (value === null) {
+          fieldErrors[field] =
+            "مقدار واردشده باید فقط شامل رقم‌های فارسی یا انگلیسی باشد.";
+          continue;
+        }
+        parsedAmounts[field] = value;
+      }
+      const parsedEnabled: Record<string, boolean> = {};
+      for (const { prefix, label } of PRICE_DEGREES) {
+        const field = `${prefix}_enabled`;
+        const values = params.getAll(field);
+        if (values.length !== 1 || (values[0] !== "0" && values[0] !== "1")) {
+          fieldErrors[field] = `وضعیت فعال بودن ${label} باید دقیقاً مشخص شود.`;
+          continue;
+        }
+        parsedEnabled[field] = values[0] === "1";
+      }
+      const allParsed =
+        PRICE_EDITOR_AMOUNT_FIELDS.every(
+          (field) => parsedAmounts[field] !== undefined,
+        ) &&
+        PRICE_ENABLED_FIELDS.every(
+          (field) => parsedEnabled[field] !== undefined,
+        );
+      if (allParsed) {
+        prices = {
+          subspecialtyBase: parsedAmounts.subspecialty_base,
+          clinicalBase: parsedAmounts.clinical_base,
+          professionalBase: parsedAmounts.professional_base,
+          phdBase: parsedAmounts.phd_base,
+          mastersBase: parsedAmounts.masters_base,
+          subspecialtyEnabled: parsedEnabled.subspecialty_enabled,
+          clinicalEnabled: parsedEnabled.clinical_enabled,
+          professionalEnabled: parsedEnabled.professional_enabled,
+          phdEnabled: parsedEnabled.phd_enabled,
+          mastersEnabled: parsedEnabled.masters_enabled,
+          rushSurcharge: parsedAmounts.rush_surcharge,
+          revisionFee: parsedAmounts.revision_fee,
+        };
+        const calculationErrors = pricing.priceErrors(prices);
+        for (const [modelKey, message] of Object.entries(calculationErrors)) {
+          if (!message) continue;
+          const field = PRICE_LIST_TO_FORM[modelKey];
+          if (field && !fieldErrors[field]) fieldErrors[field] = message;
+        }
+      }
+    } else {
+      const parsedAmounts: Partial<Record<PriceAmountField, number>> = {};
+      for (const field of PRICE_AMOUNT_FIELDS) {
+        const values = params.getAll(field);
+        if (values.length !== 1) {
+          fieldErrors[field] = `${PRICE_FIELD_LABELS[field]} باید دقیقاً یک بار وارد شود.`;
+          continue;
+        }
+        const value = normalizeStarAmount(values[0]);
+        if (value === null) {
+          fieldErrors[field] =
+            "مقدار واردشده باید فقط شامل رقم‌های فارسی یا انگلیسی باشد.";
+          continue;
+        }
+        parsedAmounts[field] = value;
+      }
+      const allParsed = PRICE_AMOUNT_FIELDS.every(
+        (field) => parsedAmounts[field] !== undefined,
+      );
+      if (allParsed) {
+        prices = {
+          professionalBase: parsedAmounts.professional_base as number,
+          clinicalBase: parsedAmounts.clinical_base as number,
+          rushSurcharge: parsedAmounts.rush_surcharge as number,
+          revisionFee: parsedAmounts.revision_fee as number,
+        };
+        const calculationErrors = pricing.priceErrors(prices);
+        for (const [modelKey, message] of Object.entries(calculationErrors)) {
+          if (!message) continue;
+          const field = PRICE_LIST_TO_FORM[modelKey];
+          if (field && !fieldErrors[field]) fieldErrors[field] = message;
+        }
       }
     }
 
