@@ -32,25 +32,25 @@ _Persian equivalent term_: **خدمت**
 واحد کاری که فروشگاه می‌فروشد.
 _Avoid_: `محصول`, `پلن`, `بسته`
 
-**Proposal Writing**:
-The only Service offered in version 1: preparing a research proposal for a customer.
-_Avoid_: `Proposal` (when meaning the service), `Thesis writing`
-_Persian equivalent term_: **نگارش پروپوزال**
-تنها خدمت نسخهٔ ۱: تهیهٔ پروپوزال برای مشتری.
-_Avoid_: `پروپوزال‌نویسی` در معنای خدمت
+**Thesis Proposal Writing**:
+The only Service in version 1: preparing a proposal for the Customer’s thesis.
+_Avoid_: `Proposal Writing`, `Thesis Writing`
+_Persian equivalent term_: **نگارش پروپوزال پایان‌نامه**
+تنها خدمت نسخهٔ ۱، تهیهٔ پروپوزال پایان‌نامه برای مشتری است.
+_Avoid_: `نگارش پروپوزال`, `نگارش پایان‌نامه`
 
 **Degree**:
-The academic level the customer is studying at; the valid values in version 1 are `دکتری حرفه‌ای` and `دکتری تخصصی بالینی`.
+The Customer’s academic level, which determines the base price of Thesis Proposal Writing. The five choices are `دکتری فوق تخصصی بالینی`, `دکتری تخصصی بالینی`, `دکتری حرفه‌ای`, `PhD`, and `کارشناسی ارشد`.
 _Avoid_: `Level`, `Grade`
-_Persian equivalent term_: **مقطع**
-سطح تحصیلی مشتری که در نسخهٔ ۱ یا «دکتری حرفه‌ای» است یا «دکتری تخصصی بالینی».
+_Persian equivalent term_: **مقطع تحصیلی**
+مقطع تحصیلی مشتری مبنای تعیین قیمت پایهٔ نگارش پروپوزال پایان‌نامه است. پنج گزینهٔ آن عبارت‌اند از «دکتری فوق تخصصی بالینی»، «دکتری تخصصی بالینی»، «دکتری حرفه‌ای»، «PhD» و «کارشناسی ارشد».
 _Avoid_: `سطح`, `پایه`
 
 **Major**:
-The field of study the customer is enrolled in; the allowed values depend on the Degree.
+The Customer’s field of study, entered as free text for any Degree.
 _Avoid_: `Field`, `Course`, `Specialty`
-_Persian equivalent term_: **رشته**
-حوزهٔ تحصیلی مشتری که مقادیر مجازش به مقطع وابسته است.
+_Persian equivalent term_: **رشتهٔ تحصیلی**
+نام رشته‌ای که مشتری در آن تحصیل می‌کند و در هر مقطع تحصیلی آن را به‌صورت متن آزاد وارد می‌کند.
 _Avoid_: `گرایش`, `دیسیپلین`
 
 **University**:
@@ -66,6 +66,27 @@ _Avoid_: `Subject`, `Topic`
 _Persian equivalent term_: **عنوان**
 عنوان موقت پروپوزال مشتری که تا پذیرش سفارش توسط مدیر قابل ویرایش است.
 _Avoid_: `موضوع`
+
+**Base Price**:
+The price in Stars for a standard Order before any Rush surcharge. The Manager sets it independently for each Degree.
+_Avoid_: `Order total`, `Deposit`
+_Persian equivalent term_: **قیمت پایه**
+قیمت سفارش عادی به ستاره، بدون هزینهٔ سفارش فوری، که مدیر برای هر مقطع تحصیلی جداگانه تعیین می‌کند.
+_Avoid_: `مبلغ کل سفارش`, `پیش‌پرداخت`
+
+**Price Offer**:
+The standard and Rush totals shown to the Customer before selection. An offer is not binding and must reflect current prices when the Customer chooses.
+_Avoid_: `Quote`, `Invoice`
+_Persian equivalent term_: **پیشنهاد قیمت**
+مبلغ سفارش عادی و فوری که پیش از انتخاب به مشتری نمایش داده می‌شود. این مبالغ قطعی نیستند و هنگام انتخاب مشتری باید با قیمت‌های روز مطابقت داشته باشند.
+_Avoid_: `قیمت قطعی`, `فاکتور`
+
+**Quote**:
+The Order total fixed when the Customer selects a current standard or Rush price. Later price changes leave both halves unchanged, even before the Deposit is paid.
+_Avoid_: `Price Offer`, `Estimate`
+_Persian equivalent term_: **قیمت قطعی**
+مبلغ کل سفارش که با انتخاب قیمت معتبر عادی یا فوری از سوی مشتری قطعی می‌شود. تغییرات بعدی قیمت، حتی پیش از پرداخت پیش‌پرداخت، اثری بر مبلغ پیش‌پرداخت و تسویه ندارد.
+_Avoid_: `پیشنهاد قیمت`, `برآورد هزینه`
 
 **Deposit**:
 The first half of the Order total, paid to start the Order.
