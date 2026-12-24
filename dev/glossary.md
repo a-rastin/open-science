@@ -19,10 +19,10 @@ _Persian equivalent term_: **سفارش**
 _Avoid_: `خرید`, `تراکنش`, `آیتم`, `محصول`
 
 **Active Order**:
-An Order that occupies the Customer's single allowed slot, that is, any Order in Draft, Awaiting Acceptance, In Progress, or Awaiting Final Payment; a Delivered, In Revision, or Cancelled Order does not occupy the slot.
+An Order that occupies the Customer's single allowed slot, that is, any Order in Draft, Awaiting Acceptance, In Progress, Awaiting Final Payment, or Awaiting Delivery; a Delivered, In Revision, or Cancelled Order does not occupy the slot.
 _Avoid_: `Open order`, `Running order`, `Current order`
 _Persian equivalent term_: **سفارش فعال**
-سفارشی که جایگاه تکِ مجاز مشتری را اشغال می‌کند؛ یعنی هر سفارشی که در یکی از حالت‌های پیش‌نویس، در انتظار تأیید مدیر، در حال نگارش یا در انتظار تسویه است. سفارش تحویل‌شده، در حال بازنگری یا لغوشده جایگاه را اشغال نمی‌کند.
+سفارشی که جایگاه تکِ مجاز مشتری را اشغال می‌کند؛ یعنی هر سفارشی که در یکی از حالت‌های پیش‌نویس، در انتظار تأیید مدیر، در حال نگارش، در انتظار تسویه یا در انتظار تحویل است. سفارش تحویل‌شده، در حال بازنگری یا لغوشده جایگاه را اشغال نمی‌کند.
 _Avoid_: `سفارش باز`, `سفارش جاری`
 
 **Service**:
@@ -40,10 +40,10 @@ _Persian equivalent term_: **نگارش پروپوزال پایان‌نامه**
 _Avoid_: `نگارش پروپوزال`, `نگارش پایان‌نامه`
 
 **Degree**:
-The Customer’s academic level, which determines the base price of Thesis Proposal Writing. The five choices are `دکتری فوق تخصصی بالینی`, `دکتری تخصصی بالینی`, `دکتری حرفه‌ای`, `PhD`, and `کارشناسی ارشد`.
+The Customer’s academic level, which determines the base price of Thesis Proposal Writing. The Manager can independently enable or disable each of the five choices: `دکتری فوق تخصصی بالینی`, `دکتری تخصصی بالینی`, `دکتری حرفه‌ای`, `PhD`, and `کارشناسی ارشد`.
 _Avoid_: `Level`, `Grade`
 _Persian equivalent term_: **مقطع تحصیلی**
-مقطع تحصیلی مشتری مبنای تعیین قیمت پایهٔ نگارش پروپوزال پایان‌نامه است. پنج گزینهٔ آن عبارت‌اند از «دکتری فوق تخصصی بالینی»، «دکتری تخصصی بالینی»، «دکتری حرفه‌ای»، «PhD» و «کارشناسی ارشد».
+مقطع تحصیلی مشتری مبنای تعیین قیمت پایهٔ نگارش پروپوزال پایان‌نامه است. مدیر می‌تواند هر یک از این پنج گزینه را جداگانه فعال یا غیرفعال کند: «دکتری فوق تخصصی بالینی»، «دکتری تخصصی بالینی»، «دکتری حرفه‌ای»، «PhD» و «کارشناسی ارشد».
 _Avoid_: `سطح`, `پایه`
 
 **Major**:
@@ -152,10 +152,10 @@ _Persian equivalent term_: **درخواست بازنگری**
 _Avoid_: `کامنت`, `بازخورد`
 
 **Revision Window**:
-The one month after the first Deliverable of an Order during which a Revision is free; later Deliverables do not extend it.
+The one-month period for using the Free Revision Entitlement, starting when Telegram first confirms a successful send of the Deliverable to the Customer. Later Deliverables do not extend it.
 _Avoid_: `Warranty`, `Grace period`, `Support period`
 _Persian equivalent term_: **پنجرهٔ بازنگری**
-یک ماه پس از اولین بستهٔ تحویل سفارش که در آن بازنگری رایگان است؛ تحویل‌های بعدی آن را تمدید نمی‌کنند.
+دورهٔ یک‌ماههٔ استفاده از سهمیهٔ بازنگری رایگان که با تأیید نخستین ارسال موفق بستهٔ تحویل به مشتری در تلگرام آغاز می‌شود. تحویل‌های بعدی این دوره را تمدید نمی‌کنند.
 _Avoid_: `گارانتی`, `دورهٔ پشتیبانی`
 
 **Free Revision Entitlement**:
@@ -207,11 +207,18 @@ _Persian equivalent term_: **در انتظار تسویه**
 حالتی که بستهٔ تحویل آماده است اما تسویه پرداخت نشده و چیزی به مشتری تحویل داده نمی‌شود.
 _Avoid_: `آماده`
 
+**Awaiting Delivery**:
+The Active Order state after Final Payment and before Telegram confirms the first successful send of the Deliverable to the Customer.
+_Avoid_: `Paid`, `Delivered`, `Sending`
+_Persian equivalent term_: **در انتظار تحویل**
+وضعیت سفارش فعال پس از تسویه و پیش از آنکه تلگرام نخستین ارسال موفق بستهٔ تحویل به مشتری را تأیید کند.
+_Avoid_: `تسویه‌شده`, `تحویل‌شده`, `در حال ارسال`
+
 **Delivered**:
-The Order state in which the Final Payment is paid and the current Deliverable has been handed to the Customer.
+The Order state in which the Final Payment is paid and Telegram has confirmed successful sending of the current Deliverable to the Customer.
 _Avoid_: `Finished`, `Completed`
 _Persian equivalent term_: **تحویل‌شده**
-حالتی که تسویه پرداخت شده و بستهٔ تحویل جاری به مشتری داده شده است.
+حالتی که تسویه پرداخت شده و تلگرام ارسال موفق بستهٔ تحویل جاری به مشتری را تأیید کرده است.
 _Avoid_: `تمام‌شده`, `تکمیل‌شده`
 
 **In Revision**:

@@ -65,7 +65,9 @@ chat for uploaded Deliverable files, and a PostgreSQL instance.
 | D5 | **Files live in Telegram, not on the VPS.** Manager uploads `proposal.zip` in the dashboard; the process streams it to the private Telegram destination chat, records the resulting file reference, and discards bytes. Customer `.docx` Revision files arrive at the bot, are recorded by reference, and are forwarded to the Manager's Telegram chat. | No durable blob store or file backup on the VPS; subject to Telegram Bot API file limits; metadata must point at Telegram messages that are never deleted. |
 | D6 | **Durable in-process scheduling**: scheduled work is persisted as job records in PostgreSQL and executed by an in-process scheduler with idempotent handlers. | Restart-safe work without external cron/queue; requires single-instance discipline and idempotency. |
 | D7 | **Customer identity is the verified mobile phone** normalized to E.164, per [ADR-001](ADR/ADR-001.md); Telegram account and chat are contact channels. | No Order can exist before phone verification; changing phone creates a new Customer. |
-| D8 | **Manager-published prices.** Pricing owns one versioned list in PostgreSQL. Each valid save publishes the entire list immediately; the last committed save wins, even from an older dashboard tab. | No deployment or scheduled activation. A stale save can overwrite newer values, so the Manager can review earlier versions. Existing quotes and assessed fees never change. |
+| D8 | **Manager-published prices.** Pricing owns one versioned list in PostgreSQL. Each valid save publishes the entire list immediately; the last committed save wins, even from an older dashboard tab. | No deployment or scheduled activation. A stale save can overwrite newer values, so the Manager can review earlier versions. Existing Quotes and assessed fees never change. |
+| D9 | **Degree availability is part of each price publication.** The Manager can enable or disable any of the five Degrees, not add or rename them. | Disabling all five pauses new Drafts. Existing selections keep their last active rates while disabled. |
+| D10 | **Delivery requires a successful Telegram send to the Customer.** Final Payment starts Awaiting Delivery, not Delivered. | Payment survives send failures. The Active Order slot stays occupied until first handoff; automatic retries can send duplicate copies. |
 
 ## 3. Subsystem decomposition
 
@@ -117,7 +119,7 @@ are needed. Scheduling and Notifications reach the Customer only through the Tel
   Customer for a chat; it enforces that no Order operation is available to an unverified chat. It is the
   only module that applies ADR-001.
 - **Shop & Order Conversation** — renders the Persian bot menus `فروشگاه`، `سفارش‌های من`،
-  `پشتیبانی`، `اطلاعات کاربری`; drives the Proposal Writing intake (declaration acceptance,
+  `پشتیبانی`، `اطلاعات کاربری`; drives the Thesis Proposal Writing intake (declaration acceptance,
   University, Degree, Major, Title, Rush Order) and Title edits; shows Order state and Payment
   information; handles support/channel/email link display. It owns conversation step state, validates
   input shape, and calls Ordering/Payments/Revisions interfaces. Business invariants remain in the owning
@@ -134,38 +136,44 @@ are needed. Scheduling and Notifications reach the Customer only through the Tel
   general multi-user account model in v1.
 - **Manager Dashboard** — Persian dashboard pages for the Manager: Orders awaiting acceptance, active
   Orders and Deadlines, Deliverable uploads, Revision Requests, Payment state, and a price editor
-  showing all four current amounts and prior versions. Every action calls
+  showing all seven amounts, five availability switches and prior versions. Every action calls
   the corresponding business module; the dashboard holds no business rules and never writes module
   tables directly.
 
 ### Ordering
 
-- **Pricing** — owns the price list, validation and quote calculation. Its interface lets the
-  authenticated Manager read current and prior lists and publish a complete replacement. The bot
-  requests standard and Rush options for a Service and Degree; Orders requests a binding quote;
-  Revisions requests the current Revision Fee. Each result identifies its source version.
-  Callers never calculate amounts themselves.
+- **Pricing** — owns the five Degree choices, availability, price history and validation. The
+  authenticated Manager can review and publish complete lists. The bot requests eligible choices
+  and a Price Offer; Orders asks Pricing to validate the selection and calculate the Quote.
+  Revisions requests the current Revision Fee independently. Pricing identifies the applicable
+  version in each result. Callers never calculate amounts or infer eligibility from a bot menu.
 
-  | Proposal Writing price | Initial Stars | Valid values in Stars |
+  | Thesis Proposal Writing price | Initial Stars | Valid values in Stars |
   |---|---:|---|
-  | Base for دکتری حرفه‌ای | 800 | Positive even integer |
-  | Base for دکتری تخصصی بالینی | 1000 | Positive even integer |
+  | Base Price: دکتری فوق تخصصی بالینی | 1000 | Positive even integer |
+  | Base Price: دکتری تخصصی بالینی | 900 | Positive even integer |
+  | Base Price: دکتری حرفه‌ای | 800 | Positive even integer |
+  | Base Price: PhD | 800 | Positive even integer |
+  | Base Price: کارشناسی ارشد | 700 | Positive even integer |
   | Rush Order surcharge | 150 | Nonnegative even integer |
   | Revision Fee | 100 | Positive integer |
 
+  A fresh list enables all five Degrees. Each has an independent Base Price, even when two
+  amounts coincide. Validate disabled entries too, so enabling a Degree always yields valid totals.
   Initialize the first list once, never on top of Manager changes. Pricing rejects a list if any
-  offered payment would exceed Telegram's supported Stars limits. The total is the Degree base
+  offered payment would exceed Telegram's supported Stars limits. The total is the Base Price
   plus the surcharge only for a Rush Order. Deposit and Final Payment each equal half the total.
   A zero surcharge still gives a three-day Deadline. The Manager cannot change the split,
   Deadlines, Revision Window or Free Revision Entitlement through the price editor.
 - **Orders** — owns the Order aggregate: Customer, Service, University, Degree, Major, Rush Order flag,
-  fixed quote, Title, lifecycle state, Deadline, and revision-ready flag. Its interface exposes guarded
-  operations for creating/advancing an Order: create Draft, update Title while permitted, record Deposit
+  fixed Quote, Title, lifecycle state, Deadline, and revision-ready flag. Its interface exposes guarded
+  operations for creating/advancing an Order: create Draft, select Degree, fix Quote, update Title while permitted, record Deposit
   settlement (Draft → Awaiting Acceptance), accept (Awaiting Acceptance → In Progress, fixing the
   Deadline), attach Deliverable readiness (In Progress → Awaiting Final Payment), record Final Payment
-  (Awaiting Final Payment → Delivered), enter revision (Delivered → In Revision), complete revision
+  (Awaiting Final Payment → Awaiting Delivery), record first handoff (Awaiting Delivery → Delivered),
+  enter revision (Delivered → In Revision), complete revision
   (In Revision → Delivered), and cancel. It enforces one Active Order per Customer (an Order in
-  Draft, Awaiting Acceptance, In Progress, or Awaiting Final Payment; Delivered, In Revision, and
+  Draft, Awaiting Acceptance, In Progress, Awaiting Final Payment, or Awaiting Delivery; Delivered, In Revision, and
   Cancelled Orders do not occupy the slot), that Title is editable only until acceptance, and that transitions
   occur only from their valid source states. It depends on Pricing and the persistence seam; it accepts
   Clock as a dependency for Deadlines.
@@ -177,7 +185,7 @@ are needed. Scheduling and Notifications reach the Customer only through the Tel
   refund recording on the same Payment. Interface: start an invoice for a labelled purpose; apply a
   Telegram successful-payment observation; apply a refund outcome; query Payment state for an Order or
   Revision. It enforces that a given Telegram payment cannot be recorded twice and that amounts paid are
-  compared against the Order's fixed quote or the fee frozen on the Revision Request,
+  compared against the Order's fixed Quote or the fee frozen on the Revision Request,
   never the current price list. This applies to invoice creation, retries, pre-checkout and settlement.
   Seams: Telegram Gateway and persistence adapters.
 
@@ -187,7 +195,7 @@ are needed. Scheduling and Notifications reach the Customer only through the Tel
   (including message/chat references and file metadata), validates the `proposal.zip` package contract,
   retains old versions when a Revision produces a new version, and delivers the current version to the
   Customer only on instruction from the owning lifecycle module. Interface: register a new Deliverable
-  version from a relayed upload; list/read version metadata; send the current version to a Customer;
+  version from a relayed upload; list/read version metadata; send a specified version to its Customer and record Telegram success;
   expose the first Deliverable time for Revision Window evaluation. Seam: Telegram Gateway/file relay
   adapter; persistence adapter. Temporary uploaded bytes exist only during the relay and are discarded
   after a file reference is obtained or the attempt fails.
@@ -210,7 +218,7 @@ are needed. Scheduling and Notifications reach the Customer only through the Tel
 - **Job Scheduler** — persists jobs in PostgreSQL (kind, payload, run time, dedupe key, attempt state)
   and runs due jobs in-process with a single-instance lock, retry/backoff and idempotent handlers.
   Interface: schedule a job at a time with a dedupe key, cancel, and run due work. Jobs cover Deadline
-  checks/overdue visibility, time-bound customer notifications, and retries of outbound messages.
+  checks/overdue visibility, time-bound Customer notifications, and version-specific delivery attempts.
 - **Notifications** — composes Persian Customer notifications (for example `پروپوزال شما آماده است!`)
   and dispatches them through the Telegram Gateway seam with idempotency keys, persisting delivery
   attempts as jobs. Business modules request notifications after a state change; Notifications owns
@@ -236,12 +244,14 @@ are needed. Scheduling and Notifications reach the Customer only through the Tel
 |-------------|-------|-------|----------------|
 | Customer identity, verified phone, Telegram chat binding | Customer Registry | PostgreSQL | Phone is E.164 primary key; one phone is one Customer; no Order without verified phone (ADR-001). |
 | Bot conversation step state | Telegram Surface | PostgreSQL | Per-chat state survives restart; no business state is kept only in conversation state. |
-| Order details, Service, Rush Order, state, Deadline, Title | Orders (quote from Pricing) | PostgreSQL | One Active Order per Customer; Title editable only until acceptance; state transitions only from valid states; quoted total = Deposit + Final Payment; Deadline = acceptance + 7 or 3 whole 24-hour periods. |
-| Price list and publication history | Pricing | PostgreSQL | One current version; each publication retains all four amounts, publication time and Manager identity. Earlier versions are immutable. |
-| Frozen Order quote | Orders | PostgreSQL | Record the source version, total and equal halves together. A Title edit or price publication cannot change them. |
-| Assessed Revision Fee | Revisions | PostgreSQL | Freeze amount and source version once per chargeable Revision Request, independently of the Order quote. |
+| Order details, Service, Rush Order, state, Deadline, Title | Orders (Quote calculated by Pricing) | PostgreSQL | One Active Order per Customer; Title editable only until acceptance; state transitions only from valid states; quoted total = Deposit + Final Payment; Deadline = acceptance + 7 or 3 whole 24-hour periods. |
+| Price list and publication history | Pricing | PostgreSQL | One current version; new publications retain seven amounts, five availability flags, publication time and Manager identity. Earlier versions are immutable. |
+| Degree selection and Major | Orders | PostgreSQL | A saved selection, not an old button, establishes eligibility during a pause. Major is free text for every Degree. |
+| Pending Price Offer | Shop & Order Conversation | PostgreSQL | Bind the displayed pair and source version to the verified chat, Draft and selected Degree. Changing Degree invalidates the offer. |
+| Frozen Order Quote | Orders | PostgreSQL | Record the source version, total and equal halves together. A Title edit or price publication cannot change them. |
+| Assessed Revision Fee | Revisions | PostgreSQL | Freeze amount and source version once per chargeable Revision Request, independently of the Order Quote. |
 | Payment, purpose, amount, Telegram payment identity, refund | Payments | PostgreSQL | Settlement idempotent per Telegram payment; refund recorded on the same Payment; release requires recorded Final Payment. |
-| Deliverable versions, package metadata, Telegram file references, first Deliverable time | Deliverables | PostgreSQL metadata; Telegram bytes | Versions append-only and older versions retained; package has the required four files; file bytes never stored durably on the VPS; references are never orphaned by deleting Telegram messages. |
+| Deliverable versions, package metadata, Telegram file references, successful send per version | Deliverables | PostgreSQL metadata; Telegram bytes | Versions append-only and older versions retained; package has the required four files; file bytes never stored durably on the VPS; references are never orphaned by deleting Telegram messages. |
 | Revision Request, status, text/`.docx` reference, charge decision, turnaround | Revisions | PostgreSQL metadata; Telegram bytes for `.docx` | Content editable/withdrawable only while Submitted; free entitlement spent at most once and only on confirmation inside Revision Window; window anchored to first Deliverable; turnaround fixed at four days. |
 | Revision Window / Free Revision Entitlement state | Revisions | PostgreSQL | Derived/evaluated against first Deliverable time and Clock; never extended by later Deliverables. |
 | Manager identity, login challenges, dashboard sessions | Manager Authentication | PostgreSQL | Single Manager Telegram identity; challenges single-use and short-lived; session expires. |
@@ -253,15 +263,20 @@ are needed. Scheduling and Notifications reach the Customer only through the Tel
 1. **Identity gate.** A Telegram chat interacts with the bot; Customer Registry requires contact-sharing
    verification, normalizes the phone to E.164, and binds the chat to that Customer. Until verified,
    shop and ordering operations are unavailable.
-2. **Shop and Order intake.** The Customer opens `فروشگاه`, selects `نگارش پروپوزال`, accepts the
-   declaration, enters University, selects Degree, selects a Major valid for that Degree, enters Title,
-   and reviews standard and Rush prices. Creating an Order requires no existing Active Order.
-   On the Customer's choice, Orders checks the displayed options against Pricing and freezes the
-   first complete Draft quote in one transaction. If either displayed amount changed, the bot
-   shows both updated options and asks again without freezing a quote or issuing an invoice.
-   A change only to another Degree or the Revision Fee does not require another choice.
-   The Customer pays the frozen Deposit through a Stars invoice; after verified payment the Order
-   is Awaiting Acceptance. The Title remains editable until the Manager accepts.
+2. **Shop and Order intake.** The Customer opens `فروشگاه` and chooses `نگارش پروپوزال پایان‌نامه`.
+   After explicit declaration acceptance, Orders creates a Draft only if there is no Active Order
+   and at least one Degree is enabled. The Customer types University, selects an enabled Degree,
+   then types Major and Title. No Degree restricts Major. Orders checks availability when saving
+   a new selection, including from an old button. The bot shows the standard and Rush
+   (`عجله دارم`) totals together as a Price Offer.
+
+   On selection, Orders verifies the pending choice belongs to this Customer and Draft. In one
+   transaction it checks **both** displayed totals against Pricing and fixes the first Quote,
+   including the Rush choice and equal halves. If either total changed, show a fresh Price Offer
+   and require another choice without issuing an invoice. A version change alone, including
+   another Degree's price or the Revision Fee, does not invalidate matching totals. Stale or
+   repeated actions cannot replace a Quote. Payments invoices the frozen Deposit; verified
+   settlement moves the Order to Awaiting Acceptance. Title remains editable until acceptance.
 3. **Acceptance and production.** The Manager logs in to the dashboard with a one-time bot-delivered
    link/code. The Manager accepts the Order; Orders fixes the Deadline as acceptance plus 7 days, or
    3 days for a Rush Order, and moves it to In Progress. The Manager uploads `proposal.zip` in the
@@ -269,10 +284,14 @@ are needed. Scheduling and Notifications reach the Customer only through the Tel
    file reference and metadata, discards the bytes, and Orders moves the Order to Awaiting Final Payment.
    Notifications informs the Customer that the proposal is ready (`پروپوزال شما آماده است!`) once it is
    available within the agreed Deadline. The Job Scheduler tracks Deadline/overdue work across restarts.
-4. **Final Payment and delivery.** The Customer pays the Final Payment through Stars. Payments verifies
-   and records it idempotently; Orders moves the Order to Delivered; Deliverables sends the current
-   `proposal.zip` to the Customer via Telegram using the stored reference. Nothing is released before the
-   Final Payment is recorded.
+4. **Final Payment and delivery.** In one transaction Payments records verified settlement,
+   Orders moves to Awaiting Delivery, and the Job Scheduler records work for that Order and
+   Deliverable version. The bot and dashboard show payment received, not another invoice.
+   After commit, Deliverables sends `proposal.zip` to the Customer's verified chat. Only Telegram
+   success for that send counts, not upload to the private chat, queueing or a read receipt.
+   Record the successful send and move to Delivered atomically, freeing the slot and anchoring
+   the Revision Window to that first successful handoff.
+
 5. **Revision flow.** After delivery, the Customer submits text and/or one `.docx`. The bot forwards
    the document to the Manager's Telegram chat; the dashboard shows text and file metadata.
    The Customer may edit or withdraw the Submitted Revision Request until confirmation.
@@ -282,8 +301,10 @@ are needed. Scheduling and Notifications reach the Customer only through the Tel
    payment. In either case Payments invoices that amount and confirmation waits for verified,
    unrefunded payment. On the free path, confirmation atomically spends the entitlement.
    Confirmation moves the Order to In Revision and starts the four-day turnaround. The Manager
-   uploads a new Deliverable version; Deliverables retains older versions and sends the new one.
-   The request becomes Fulfilled and the Order returns to Delivered.
+   uploads a new Deliverable version. Register it and schedule its delivery atomically, retaining
+   older versions. While sending, the request stays Confirmed and the Order stays In Revision
+   without occupying the slot. On Telegram success, record handoff, mark the request Fulfilled
+   and return the Order to Delivered together. Never restart the Revision Window.
 6. **Orders and profile views.** `سفارش‌های من` renders the Customer's Orders and their current state;
    `اطلاعات کاربری` renders the Customer's profile. `پشتیبانی` shows the configured Support Account,
    email address, and Channel link.
@@ -292,15 +313,23 @@ are needed. Scheduling and Notifications reach the Customer only through the Tel
    Active Order slot; entering In Revision does not occupy the Active Order slot. Automatic cancellation
    is not part of version 1 unless a specification defines it.
 
-8. **Manager price change.** The authenticated Manager reviews the current list, edits one or more
-   amounts and saves all four through Pricing. A successful commit makes the new version current.
+8. **Manager publication.** The authenticated Manager reviews the list and saves all seven
+   amounts and five availability flags together through Pricing. A successful commit makes the new version current.
    The dashboard shows the saved version. To restore earlier prices, the Manager can enter those
    amounts and publish a new version without rewriting history.
 
    For example, a Rush Order quoted at 800 + 150 keeps its 475-Star Deposit and 475-Star Final
-   Payment even if the Manager raises the base to 900 before payment. A new Rush quote is then
+   Payment even if the Manager raises the base to 900 before payment. A new Rush Quote is then
    1,050 Stars, split into two payments of 525. A later chargeable Revision uses the fee current
-   when first assessed, not the fee from either Order quote.
+   when first assessed, not the fee from either Order Quote.
+
+9. **Pause and resume.** Hide disabled Degrees from new selections. If none are enabled, show
+   a Persian pause notice instead of creating a Draft. Preserve partial Drafts without a Degree
+   for resumption. A Draft with a saved Degree can continue even during a full pause. While
+   disabled, Pricing uses the last publication in which that Degree was enabled for **both**
+   its Base Price and the Rush surcharge. Later edits while disabled affect neither total.
+   Re-enabling restores current rates for unquoted Drafts; step 2 still checks both totals.
+   Switching away forfeits the old selection. Quotes, Payments and Revisions continue normally.
 
 ## 7. Failure and availability boundaries
 
@@ -312,12 +341,17 @@ are needed. Scheduling and Notifications reach the Customer only through the Tel
   non-2xx so Telegram retries; dashboard actions surface an error; jobs stay pending. No partial
   settlement or lifecycle transition may be committed.
 - **Telegram unavailable or slow.** Outbound notifications and file delivery are retried through durable
-  jobs; business state does not depend on immediate delivery. Pre-checkout answers are time-limited by
+  jobs; settlement does not depend on immediate delivery. Pre-checkout answers are time-limited by
   Telegram; failure rejects payment in Telegram and the Customer can retry. If Telegram loses access to a
   stored file, the system cannot resend it from the VPS because bytes are not kept locally; therefore
   destination-chat messages referenced by metadata are never deleted.
+- **Failed or uncertain handoff.** Retry the same version with bounded backoff, including when
+  Telegram may have sent it but the response was lost. After exhaustion alert the Manager for
+  recovery. Keep the pending state and payment evidence. A duplicate document is possible;
+  deduplicate completion by Order and version so retries never charge again, create another
+  version, free a later Order's slot or move the Revision Window.
 - **Price publication.** Invalid or failed saves leave the current list intact and return a Persian
-  error. Serialize publications with quote and fee decisions so each sees one complete version,
+  error. Serialize publications with Draft creation, Degree selection, Quote and fee decisions so each sees one complete version,
   never a mixture. If no current list is available, block new pricing decisions rather than
   falling back to initial amounts. Existing invoices need only their frozen amounts. After an
   uncertain save response, reload the current list and history before resubmitting.
@@ -369,22 +403,22 @@ are needed. Scheduling and Notifications reach the Customer only through the Tel
 |-------------|----------------------------------|
 | Persian language | Persian copy in Telegram Surface, Notifications, Manager Console; Persian requirement labels in Pricing/Revisions policy |
 | Telegram Bot features: `فروشگاه`, `سفارش‌های من`, `پشتیبانی`, `اطلاعات کاربری` | Shop & Order Conversation, Orders queries, Customer Registry; support links from configuration |
-| Shop item `نگارش پروپوزال` | Service model in Orders; Pricing base prices by Degree |
+| Shop item `نگارش پروپوزال پایان‌نامه` | Service model in Orders; Pricing base prices by Degree |
 | Flow 1: declaration acceptance | Shop & Order Conversation; recorded on Order Draft |
 | Flow 2: University free text | Shop & Order Conversation; Order details |
-| Flow 3: Degree (`دکتری حرفه‌ای`, `دکتری تخصصی بالینی`) | Shop & Order Conversation validation; Pricing |
-| Flow 4: Major options per Degree | Shop & Order Conversation validation; Order details |
+| Flow 3: Five Degrees | Pricing lists enabled choices; Orders guards selection |
+| Flow 4: Free-text Major for every Degree | Shop & Order Conversation; Orders |
 | Flow 5: Title, editable until Manager accepts | Orders Title rule and transition guard; Shop & Order Conversation |
-| Flow 6: Initial prices 800/1000 Stars | Pricing, Orders quote lock |
+| Flow 6: Price Offer and binding Quote | Pricing (§4); Orders checks both totals and fixes both halves (§6, step 2) |
 | Flow 7: Rush Order, 3 days, initially +150 Stars | Pricing, Orders Deadline calculation |
 | Flow 8: Deposit (half) | Payments invoice + settlement; Orders Draft → Awaiting Acceptance |
-| Flow 9: ready notification after timespan, then Final Payment | Notifications, Job Scheduler, Orders Awaiting Final Payment → Delivered, Payments |
-| Flow 10: delivery of `proposal.zip` with four files | Deliverables versioning/validation and Telegram delivery (file bytes in Telegram) |
+| Flow 9: ready notification after timespan, then Final Payment | Notifications, Job Scheduler, Orders Awaiting Final Payment → Awaiting Delivery, Payments |
+| Flow 10: delivery of `proposal.zip` with four files | Deliverables validates `proposal.pdf`, `proposal.docx`, `slides.pdf`, `slides.html`; successful send → Delivered |
 | Flow 11: single free Revision for 1 month after files | Revisions Revision Window + Free Revision Entitlement, anchored to first Deliverable |
 | Flow 12: Revision via `.docx` or text, editable until confirm | Shop & Order Conversation/Revision File Intake, Revisions Submitted state; forward `.docx` to Manager chat; dashboard display |
 | Flow 13: 4-day revision turnaround | Revisions Confirmed → Fulfilled deadline; Job Scheduler tracking |
 | Flow 14: extra/late Revision, initially 100 Stars | Pricing supplies rate; Revisions freezes fee; Payments collects it |
-| Flow 15: Manager views and changes every price | Manager Authentication → Manager Dashboard → Pricing; versioned publication (D8) |
+| Flow 15: Manager edits prices and toggles Degrees | Manager Authentication → Manager Dashboard → Pricing; versioned publication (D8–D9) |
 | Telegram Channel, Support Account, Email support | External human-operated channels; configured links shown by the bot only |
 | Telegram Native Payment (Stars) | Payments + Telegram Gateway seam |
 | Backend on VPS, Database | Single-process deployment decision D1; PostgreSQL D2; reverse proxy/TLS D3 |
@@ -416,10 +450,22 @@ are needed. Scheduling and Notifications reach the Customer only through the Tel
   deterministic through Clock injection. OS cron was rejected because it fragments business logic and
   complicates testing. If multiple instances are ever needed, the scheduler becomes a separate process
   or uses PostgreSQL-based leader leasing; module interfaces stay unchanged.
-- **Why version the full price list.** Four amounts fit in one save. Unlike independent updates,
+- **Why version the full price list.** Prices and availability fit in one save. Unlike independent updates,
   one publication cannot expose a new base with an old surcharge. Keeping prior versions explains
-  historical quotes and helps recover from stale-tab overwrites without introducing conflict
-  resolution. Freezing quotes protects Customers but allows old unpaid Drafts to retain old prices.
+  historical Quotes and helps recover from stale-tab overwrites without introducing conflict
+  resolution. Freezing Quotes protects Customers but allows old unpaid Drafts to retain old prices.
+- **Upgrade from two Degrees.** Publish an expanded list once, preserving both existing Base
+  Prices, the surcharge and the Revision Fee. Seed only missing Degrees from §4 and enable all
+  five at migration. For example, an existing clinical specialty rate of 1,000 stays 1,000;
+  900 is the fresh-install default. Never rewrite historical publications, Quotes or assessed
+  fees. Preserve saved Degree selections and other answers, map legacy Major codes to their
+  Persian labels, replace old menus with text intake and refresh pending Price Offers.
+- **Why separate settlement and handoff.** PostgreSQL and Telegram cannot commit together.
+  A durable send job protects paid work across restarts. Accepting a possible duplicate copy
+  avoids waiting for manual review on every uncertain send.
+- **Downstream alignment.** System Design, specifications and implementation must adopt the
+  expanded publication, free-text Major and send-confirmed lifecycle. Older rules that mark
+  delivery on enqueue do not satisfy D10.
 - **Evolution triggers.** Multiple managers/roles extend Manager Console and identity; horizontal scaling
   requires multi-instance scheduling/locking and webhook routing; larger files or stricter retention
   require an object-storage adapter; high availability moves PostgreSQL off-host. Requirement details
