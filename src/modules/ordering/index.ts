@@ -323,7 +323,7 @@ const DEFAULT_INVOICE_LIMITS: InvoiceLimits = {
 const UUID_V4_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
-function isExpandedPriceList(prices: PriceList): boolean {
+export function isExpandedPriceList(prices: PriceList): boolean {
   return (
     prices.subspecialtyBase !== undefined ||
     prices.phdBase !== undefined ||

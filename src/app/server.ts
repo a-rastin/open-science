@@ -27,6 +27,7 @@ import {
   MAJOR_LABELS,
   MANAGER_CANCELLABLE_STATES,
   ORDER_STATE_LABELS,
+  isExpandedPriceList,
   isOrderOverdue,
   type Order,
   type OrderListFilter,
@@ -1057,6 +1058,12 @@ ${confirmForm}
         : "";
     const currentBlock = `<p>نسخهٔ جاری: <strong>${toPersianDigits(current.version)}</strong></p>`;
     const currentValues = current as unknown as Record<string, unknown>;
+    const allPaused = PRICE_DEGREES.every(
+      ({ prefix }) => currentValues[`${prefix}Enabled`] === false,
+    );
+    const pauseBlock = allPaused
+      ? `<p class="error" role="alert" data-paused-intake>ثبت سفارش جدید موقتاً متوقف است.</p>\n`
+      : "";
     const degreeFieldMarkup = PRICE_DEGREES.map(({ prefix, label }) => {
       const baseField = `${prefix}_base`;
       const baseValue = currentValues[`${prefix}Base`];
@@ -1134,7 +1141,7 @@ ${switchSpans}
     return dashboard(
       session,
       "قیمت‌ها",
-      `${savedBlock}${currentBlock}
+      `${savedBlock}${currentBlock}${pauseBlock}
 <form method="post" action="/manager/prices">
 <input type="hidden" name="form_id" value="${randomUUID()}">
 <input type="hidden" name="csrf_token" value="${escapeHtml(session.csrfToken)}">
@@ -1175,15 +1182,19 @@ ${historyMarkup}
       ...PRICE_ENABLED_FIELDS,
     ]);
     const legacyAmountFields = new Set<string>(PRICE_AMOUNT_FIELDS);
+    const currentPrices = await pricing.getCurrent();
+    const allowsLegacyForm =
+      currentPrices === null || !isExpandedPriceList(currentPrices);
     const hasExpandedSubmission = [...expandedFields].some(
       (name) => !legacyAmountFields.has(name) && params.has(name),
     );
+    const useLegacyForm = allowsLegacyForm && !hasExpandedSubmission;
     const generalErrors: string[] = [];
     const fieldErrors: Record<string, string> = {};
     const allowedFields = new Set<string>([
       "form_id",
       "csrf_token",
-      ...(hasExpandedSubmission ? expandedFields : PRICE_AMOUNT_FIELDS),
+      ...(useLegacyForm ? PRICE_AMOUNT_FIELDS : expandedFields),
     ]);
     const extras = new Set(
       [...params.keys()].filter((key) => !allowedFields.has(key)),
@@ -1203,7 +1214,40 @@ ${historyMarkup}
     }
 
     let prices: PriceList | null = null;
-    if (hasExpandedSubmission) {
+    if (useLegacyForm) {
+      const parsedAmounts: Partial<Record<PriceAmountField, number>> = {};
+      for (const field of PRICE_AMOUNT_FIELDS) {
+        const values = params.getAll(field);
+        if (values.length !== 1) {
+          fieldErrors[field] = `${PRICE_FIELD_LABELS[field]} باید دقیقاً یک بار وارد شود.`;
+          continue;
+        }
+        const value = normalizeStarAmount(values[0]);
+        if (value === null) {
+          fieldErrors[field] =
+            "مقدار واردشده باید فقط شامل رقم‌های فارسی یا انگلیسی باشد.";
+          continue;
+        }
+        parsedAmounts[field] = value;
+      }
+      const allParsed = PRICE_AMOUNT_FIELDS.every(
+        (field) => parsedAmounts[field] !== undefined,
+      );
+      if (allParsed) {
+        prices = {
+          professionalBase: parsedAmounts.professional_base as number,
+          clinicalBase: parsedAmounts.clinical_base as number,
+          rushSurcharge: parsedAmounts.rush_surcharge as number,
+          revisionFee: parsedAmounts.revision_fee as number,
+        };
+        const calculationErrors = pricing.priceErrors(prices);
+        for (const [modelKey, message] of Object.entries(calculationErrors)) {
+          if (!message) continue;
+          const field = PRICE_LIST_TO_FORM[modelKey];
+          if (field && !fieldErrors[field]) fieldErrors[field] = message;
+        }
+      }
+    } else {
       const parsedAmounts: Record<string, number> = {};
       for (const field of PRICE_EDITOR_AMOUNT_FIELDS) {
         const values = params.getAll(field);
@@ -1250,39 +1294,6 @@ ${historyMarkup}
           mastersEnabled: parsedEnabled.masters_enabled,
           rushSurcharge: parsedAmounts.rush_surcharge,
           revisionFee: parsedAmounts.revision_fee,
-        };
-        const calculationErrors = pricing.priceErrors(prices);
-        for (const [modelKey, message] of Object.entries(calculationErrors)) {
-          if (!message) continue;
-          const field = PRICE_LIST_TO_FORM[modelKey];
-          if (field && !fieldErrors[field]) fieldErrors[field] = message;
-        }
-      }
-    } else {
-      const parsedAmounts: Partial<Record<PriceAmountField, number>> = {};
-      for (const field of PRICE_AMOUNT_FIELDS) {
-        const values = params.getAll(field);
-        if (values.length !== 1) {
-          fieldErrors[field] = `${PRICE_FIELD_LABELS[field]} باید دقیقاً یک بار وارد شود.`;
-          continue;
-        }
-        const value = normalizeStarAmount(values[0]);
-        if (value === null) {
-          fieldErrors[field] =
-            "مقدار واردشده باید فقط شامل رقم‌های فارسی یا انگلیسی باشد.";
-          continue;
-        }
-        parsedAmounts[field] = value;
-      }
-      const allParsed = PRICE_AMOUNT_FIELDS.every(
-        (field) => parsedAmounts[field] !== undefined,
-      );
-      if (allParsed) {
-        prices = {
-          professionalBase: parsedAmounts.professional_base as number,
-          clinicalBase: parsedAmounts.clinical_base as number,
-          rushSurcharge: parsedAmounts.rush_surcharge as number,
-          revisionFee: parsedAmounts.revision_fee as number,
         };
         const calculationErrors = pricing.priceErrors(prices);
         for (const [modelKey, message] of Object.entries(calculationErrors)) {
