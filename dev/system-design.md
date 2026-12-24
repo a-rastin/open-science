@@ -42,11 +42,12 @@ toolchain, high availability, and automated PostgreSQL integration tests.
 | DS16 | **Validation with Zod; zip package listing with `yauzl`; pino structured logs with redaction.** | One validation vocabulary for bot input, dashboard forms, webhook payloads, and config; package bytes are never extracted. |
 | DS17 | **Star amounts are integers; timestamps are UTC `timestamptz`; Persian display uses `Asia/Tehran` and Jalali calendar.** | No floating money; time-dependent rules use the injected Clock; renderer formats numbers and dates in Persian. |
 | DS18 | **Manager-published prices** (requirement 15, [architecture D8](system-architecture.md#22-governing-decisions)). Pricing locks a single current-version row and retains every complete list. | Each distinct save wins at commit. A form ID distinguishes retries from new saves. The dashboard pages through history. |
-| DS19 | **Bind the first complete quote, not the preview.** Store the offer ID and version in the conversation. Freeze a Revision Fee separately. | Customers choose again only when a displayed total changes. Payments never consults live prices. |
+| DS19 | **Bind the first complete quote, not the preview.** Store the offer ID and version in the conversation; match the ID against the Draft. Freeze a Revision Fee separately. | For the current offer, compare both totals, not version numbers. See DS24 for edits. Payments never consults live prices. |
 | DS20 | **Queue invoice creation with the frozen obligation.** The Telegram adapter supplies release-verified per-invoice XTR limits. | No Telegram round trip under pricing locks. A failed link request can resume without repricing. |
 | DS21 | **Five fixed Degrees, free-text Major.** Pricing uses named columns and immutable history. | Paused selections keep their last enabled rates. Another Degree requires a migration. |
 | DS22 | **First confirmed send, not settlement, completes delivery.** Use Telegram message time. | The initial slot stays occupied and the applied Final Payment cannot be refunded until handoff. Revision delivery never occupies a slot. |
 | DS23 | **Recover the same version.** Show exhausted sends on the dashboard. | The Manager can retry or restore an identical ZIP by digest. No Manager bot alert. |
+| DS24 | **Order names lock at Quote** ([D11](system-architecture.md#22-governing-decisions)). At most one current Price Offer ID per Draft across all chats. | Opening an edit retires the offer. The last valid save of a field wins before Quote. Even unchanged prices require fresh buttons. |
 
 Content still pinned by specifications: the exact Persian declaration wording shown before
 `متن را خوانده و مفاد آن را می‌پذیرم` (requirements do not quote it), dashboard copy, and
@@ -160,6 +161,27 @@ version in a subsequent statement and hold the lock through commit. Concurrent d
 share the lock; a save either precedes the decision or waits for it. Ordinary previews need only
 one joined read. Neither a cached list nor a browser field is authoritative.
 
+**One Price Offer across verified chats.** Lock the acting conversation, then the owned
+Order, as above. Never lock a second chat. Orders holds the authoritative current offer ID;
+Shop & Order Conversation keeps the displayed version, Degree and matching ID for that chat.
+
+1. Opening a name edit clears the current ID and records the edit step in one commit.
+   Keep the saved answer until replacement. A button from an offer must still match that
+   offer to open an edit; an Order detail action checks ownership and editability directly.
+2. On each answer, recheck the step and unquoted Draft under lock. Write only that field
+   against the latest Order. Two valid edits to the same field serialize in commit order;
+   the second wins. A newer offer in another chat does not block an already open edit.
+3. Saving invalidates any intervening offer. If intake is complete, read Pricing, generate
+   a fresh UUID, replace `orders.current_offer_id` and the conversation's offer tuple,
+   and enqueue the prompt in the same transaction. Otherwise prompt for the first gap.
+   Every fresh offer, including resume or cancel-edit on complete intake, supersedes all
+   older buttons. Exiting a conversation clears the shared ID only if it still matches.
+4. Selection requires the current verified binding, matching Order owner, conversation step,
+   Draft ID, Degree, complete intake and the same non-null offer ID on button, conversation
+   and Order. Only then run §7. Clear the shared ID on Quote, cancellation or Degree change.
+   A losing selection cannot invoice or refresh over a newer offer. A winning Quote blocks
+   even an edit opened earlier in another chat. Stale conversation copies confer no rights.
+
 ### 2.3 Request pipelines
 
 **Telegram webhook** — `POST /telegram/webhook`:
@@ -171,6 +193,10 @@ one joined read. Neither a cached list nor a browser field is authoritative.
    processed, return 200 without side effects. When it exists and is unprocessed (concurrent
    retry), return 503 so Telegram retries later. Otherwise handle the update (state changes and
    job enqueues only) and mark `processed_at` in the same transaction.
+   For name actions, place a savepoint after update deduplication. On an expected rejection
+   (including unavailable prices when issuing an offer), roll back the action to that
+   savepoint, enqueue only the Persian error and mark the update processed. This prevents
+   a Telegram retry from applying a rejected answer to a later step.
 4. Commit, optionally flush newly created outbound jobs immediately, and return 200. Any thrown
    error rolls back and returns 500 so Telegram retries; `pre_checkout_query` is answered inline
    and then marked processed.
@@ -290,6 +316,11 @@ and application operations through the same seams callers use:
   on either path, and invoice retries after a price change or missing pointer.
 - Exercise all five Degrees, independent equal bases, blank and overlong Major, stale buttons,
   pause before and after selection, switching away and re-enabling with changed totals.
+- Test each name at its limit and one code point beyond, whitespace, Persian text, skip,
+  clear, restart and cancel-edit. With two chats for one phone, exercise both edit/Quote
+  orderings, last-save wins, equal-price replacements, pricing rollback and duplicate updates.
+  Assert one frozen Quote and one Deposit obligation. Check owner-only details, Manager
+  lists and details, and absence of name values from logs, jobs and payment data.
 - Drive settlement and both handoffs through the same operations as production. Simulate a
   lost response, restart after send, duplicate completion, failed restore, retry and a later
   Active Order. Assert the exact slot, evidence, entitlement, refund guard and job outcomes.
@@ -310,7 +341,7 @@ and application operations through the same seams callers use:
   tokens are 32 random bytes base64url from an injected `OneTimeCodeSource` and stored only as
   SHA-256 hashes.
 - Logs are pino JSON on stdout with request/job ids, module, operation, and error code. Phone
-  numbers, titles, revision text, file contents, bot tokens, webhook secrets, and raw update
+  numbers, Order names, titles, revision text, file contents, bot tokens, webhook secrets, and raw update
   bodies are never logged; pino redaction paths are configured as a safety net.
 
 ## 3. Identity, privacy, and access
@@ -370,10 +401,13 @@ container.
 ### 3.4 Privacy and data minimization
 
 Only data required for the service is stored: verified phone, Telegram bindings, order details
-(University, Degree, Major, Title, Rush flag), payment metadata and Telegram charge ids, revision
+(University, Degree, Major, Title, Student Name, Supervisor Names, Advisor Names, Rush flag), payment metadata and Telegram charge ids, revision
 content references/text, Deliverable metadata and Telegram file references, conversation step, and
-Manager auth artifacts. Telegram file bytes stay in Telegram. Messages are not archived; the bot
-stores only conversation step state and content the Customer explicitly submits for a revision.
+Manager auth artifacts. Telegram file bytes stay in Telegram. Do not archive inbound messages.
+Keep names only on the Order, not in Customer profiles, callbacks, jobs, notifications,
+payment metadata or logs. For private Order details queue references, not rendered names.
+At dispatch recheck the verified chat against the Order owner and render from Orders;
+suppress the reply on mismatch. Never show names in menus, price prompts or bot lists.
 Logs are redacted; backups and secrets are handled per §10–§11. Data is kept for the life of the
 shop in v1 (needed for support and revisions); no customer deletion endpoint exists.
 
@@ -387,7 +421,7 @@ states yield `INVALID_STATE_TRANSITION`):
 | From | Action / actor | Guard | To | Effects |
 |------|----------------|-------|----|---------|
 | — | Create Draft / Customer | Verified chat; declaration accepted; no Active Order for phone; at least one enabled Degree | Draft | Record `declaration_accepted_at`; bind conversation to draft; Active Order slot occupied |
-| Draft | Update draft details / Customer | State Draft | Draft | Before quoting, validate University, Degree, Major and Title; show both options |
+| Draft | Save intake answer / Customer | Unquoted Draft, valid step and answer | Draft | Save one answer; prompt for the first missing field or issue a fresh Price Offer (§2.2) |
 | Draft | Choose standard or Rush / Customer | Complete details, current offer for this unquoted Draft | Draft | Compare both totals (§7); refresh changed options or freeze choice, quote and source version and queue Deposit invoicing atomically |
 | Draft | Update Title / Customer | State Draft | Draft | Title change only |
 | Draft | Cancel / Manager | State Draft | Cancelled | Slot freed; conversation cleared |
@@ -413,13 +447,19 @@ Rules:
   by the module guard and a partial unique index.
 - **Title**: required before Deposit is payable; editable only in Draft and Awaiting Acceptance;
   immutable from In Progress onward (manager acceptance is the lock point).
-- **Draft completion**: University and Major (each nonempty after trimming, ≤ 200 Unicode
-  code points), saved Degree, Title (nonempty, ≤ 500 characters) and explicit Rush choice are required before the Quote
-  exists and before Deposit can be paid. Once quoted, only Title is editable;
-  resuming shows the frozen split. Cancellation frees the slot even for an incomplete Draft.
+- **Intake**: University and Major (each trimmed, 1–200 Unicode code points), saved Degree,
+  Title (nonempty, ≤ 500 characters), Student Name, Supervisor Names and an explicit Advisor
+  Names answer or skip are required for both preview and binding. Only selection fixes Rush
+  and the Quote. Resume a quoted Draft at the frozen split. Cancellation frees the slot
+  even for an incomplete Draft.
+- **Names**: Orders trims outer whitespace and counts Unicode code points, not UTF-16 units.
+  Require 1–200 for Student Name and 1–500 for each supplied group. Preserve internal text;
+  do not parse people, verify identity or require a particular spelling. Reject blank or
+  oversized text without changing the step or answer. Only explicit skip clears Advisor
+  Names. After Quote, reject every name write, even before Deposit. Title remains editable.
 - **Degree selection**: Orders checks a new selection against Pricing under §2.2, not the
   keyboard. Only a saved selection survives disabling. Switching to another enabled Degree
-  forfeits the old selection, clears the offer and retains University, Major and Title.
+  forfeits the old selection, clears the offer and retains University, Major, Title and all name answers.
   Reject stale or disabled choices without changing the Draft. Resume at the next missing answer.
 - **Deadline** measures first valid readiness, not payment or handoff. Never reset `ready_at`
   on replacement. Record a miss even if the due job runs late (§7).
@@ -532,8 +572,8 @@ interface.
 | `telegram_updates` (Telegram Surface) | `update_id` PK, `received_at`, `processed_at` nullable | Deduplicates Telegram retries; processed only with durable handling. |
 | `price_versions` (Pricing) | `version` bigint PK, five `<prefix>_base` integers and five `<prefix>_enabled` booleans (§6.1), `rush_surcharge`, `revision_fee`, `published_at`, `manager_chat_id`, `form_id` unique | Append only. Require all twelve values for expanded lists, including disabled rates (§7). Preserve legacy rows (§11.3). Seed and migration publications have no Manager or form; Manager saves require both. |
 | `price_current` (Pricing) | `singleton` boolean PK CHECK (singleton), `version` non-null FK to price_versions | Exactly one seeded row; runtime may update the pointer, never insert or delete it. |
-| `bot_conversations` (Telegram Surface) | `chat_id` PK, `step`, nullable `offer_id` UUID, `offer_degree`, `offer_version` FK to price_versions, `draft_order_id` nullable, `revision_request_id` nullable, `updated_at` | Offer fields all present only for a pending choice bound to this chat and Draft; invalidate on Degree change or exit. Step from fixed set; survives restart; business state remains in owning modules. |
-| `orders` (Ordering) | `id` PK, `customer_phone` FK, `service`, `state`, `declaration_accepted_at`, `university`/`degree`/`major`/`title`/`rush` nullable in Draft, `quote_version` FK to price_versions, `total_stars`/`deposit_stars`/`final_payment_stars`, `accepted_at`, `deadline_at`, `ready_at`, `deadline_missed_at`, `cancelled_at`, `created_at`, `updated_at` | State in {draft, awaiting_acceptance, in_progress, awaiting_final_payment, awaiting_delivery, delivered, in_revision, cancelled}; Rush, version and three amounts all absent or all present; only Draft and Cancelled may lack a complete quote; `total_stars = deposit_stars + final_payment_stars`, `deposit_stars = final_payment_stars`, all > 0; Major is trimmed free text (§4.1); partial unique index on `customer_phone` where state in {draft, awaiting_acceptance, in_progress, awaiting_final_payment, awaiting_delivery}; `deadline_at` required after acceptance; service fixed to `proposal_writing`. |
+| `bot_conversations` (Telegram Surface) | `chat_id` PK, `step`, nullable `offer_id` UUID, `offer_degree`, `offer_version` FK to price_versions, `draft_order_id` nullable, `revision_request_id` nullable, `updated_at` | Offer fields all present only for a pending choice bound to this chat and Draft; usable only while the shared ID matches (§2.2). Step from fixed set; survives restart; business state remains in owning modules. |
+| `orders` (Ordering) | `id` PK, `customer_phone` FK, `service`, `state`, `declaration_accepted_at`, `university`/`degree`/`major`/`title`/`rush` nullable in Draft, name columns below, `current_offer_id` nullable UUID, `quote_version` FK to price_versions, `total_stars`/`deposit_stars`/`final_payment_stars`, `accepted_at`, `deadline_at`, `ready_at`, `deadline_missed_at`, `cancelled_at`, `created_at`, `updated_at` | State in {draft, awaiting_acceptance, in_progress, awaiting_final_payment, awaiting_delivery, delivered, in_revision, cancelled}; Rush, version and three amounts all absent or all present; only Draft and Cancelled may lack a complete quote; `total_stars = deposit_stars + final_payment_stars`, `deposit_stars = final_payment_stars`, all > 0; Major is trimmed free text (§4.1); partial unique index on `customer_phone` where state in {draft, awaiting_acceptance, in_progress, awaiting_final_payment, awaiting_delivery}; `deadline_at` required after acceptance; service fixed to `proposal_writing`. |
 | `invoices` (Payments) | `id` PK, `order_id` FK, `revision_request_id` FK nullable, `purpose`, `amount_stars`, `payload` unique, `telegram_invoice_link`, `created_at` | Purpose in {deposit, final_payment, revision_fee}; `revision_request_id` set iff purpose revision_fee; one invoice per (order_id, purpose) for deposit/final_payment and per revision_request_id for revision_fee (partial unique indexes); amount > 0; payload unique. |
 | `payments` (Payments) | `id` PK, `order_id` FK, `revision_request_id` FK nullable, `purpose`, `amount_stars`, `telegram_payment_charge_id` unique, `provider_payment_charge_id`, `telegram_user_id`, `paid_at`, `applied_at` nullable, `refunded_at` nullable, `created_at` | Charge id unique (idempotency); amount > 0; revision_request_id set iff purpose revision_fee; partial unique on (order_id, purpose) where applied_at not null and refunded_at is null and purpose in deposit/final_payment; partial unique on revision_request_id where applied_at not null and refunded_at is null and purpose revision_fee; unapplied/extra payments allowed; refund recorded only on the same row. |
 | `deliverables` (Deliverables) | `id` PK, `order_id` FK, `version` int, `revision_request_id` FK nullable, `file_name`, `telegram_chat_id`, `telegram_message_id`, `telegram_file_id`, `telegram_file_unique_id`, `file_size_bytes`, `uploaded_at`, `zip_sha256`, nullable `sent_chat_id`, `sent_message_id`, `delivered_at` | Versions append-only; unique(order_id, version); unique(revision_request_id) where not null; version ≥ 1; package entries validated before insert. Require digest for new uploads. Set all three send fields together once on Customer handoff, never from private relay. First handoff is the sent version without a Revision Request. |
@@ -543,6 +583,22 @@ interface.
 | `manager_login_challenges` (Manager Authentication) | `id` PK, `token_hash` unique, `created_at`, `expires_at`, `used_at` nullable | Single-use and short-lived; raw token never stored. |
 | `manager_sessions` (Manager Authentication) | `id` PK, `token_hash` unique, `csrf_token`, `created_at`, `expires_at` | Raw session token never stored; expiry enforced on lookup; logout deletes row. |
 | `jobs` (Job Scheduler) | `id` PK, `kind`, `dedupe_key` unique, `payload` jsonb, `run_at`, `status`, `attempts`, `max_attempts`, `locked_until` nullable, `last_error` nullable, `created_at`, `updated_at`, `completed_at` nullable | Status in {pending, running, done, failed}; dedupe_key unique makes scheduling idempotent; index on (status, run_at); crash recovery via `locked_until`. |
+
+**Order name constraints.** Add nullable text columns `student_name`, `supervisor_names`
+and `advisor_names`, plus `advisor_answered boolean NOT NULL DEFAULT false`. Check trimmed
+lengths against §4.1 for every non-null value, including partial and Cancelled Orders.
+
+| advisor_answered | advisor_names | Meaning in Order details and Manager lists |
+|---|---|---|
+| false | NULL | Unanswered (پاسخ داده نشده) |
+| true | NULL | Explicitly skipped or cleared (بدون مشاور) |
+| true | text | Supplied; display the escaped entry |
+| false | text | Reject by CHECK |
+
+A CHECK requires both mandatory names non-null and `advisor_answered` true whenever
+`current_offer_id` or `quote_version` is present. Only an unquoted Draft can hold a
+current offer ID. Guard name updates with `state = 'draft' AND quote_version IS NULL`;
+a zero-row result is not a successful edit. Do not store empty strings or display labels.
 
 Concurrency and integrity: state transitions use guarded conditional UPDATEs so two requests
 cannot both advance the same Order/Revision; the active slot, active revision, invoice target,
@@ -583,6 +639,7 @@ Order state labels shown to Customers/Manager: پیش‌نویس, در انتظ�
 | Revision turnaround | 4 × 24 hours from confirmation | Revisions | Requirement flow 13 |
 | Active Order slot | States Draft, Awaiting Acceptance, In Progress, Awaiting Final Payment, Awaiting Delivery | Orders | DS15, glossary |
 | Title edit boundary | Editable through Awaiting Acceptance; locked at acceptance | Orders | Requirement flow 5 |
+| Student Name, Supervisor Names, Advisor Names | Complete before Price Offer; immutable at Quote; no effect on totals | Orders | Intake steps 6–8, DS24 |
 | Ready notice | Immediate when Deliverable becomes ready; text `پروپوزال شما آماده است!` | Notifications | Requirement flow 9, DS10 |
 | Revision Fee timing | Assess at chargeable submission or first chargeable confirmation attempt; confirmation requires settled payment | Revisions + Payments | DS9 |
 | Refund | Explicit Manager action per Payment; full amount; recorded on same Payment; no automatic refund | Payments | DS12 |
@@ -633,7 +690,7 @@ where its flag was true. Read **both** base and surcharge from that row. Never c
 If history is missing, return `PRICING_UNAVAILABLE`. This lookup grants no right to select a
 disabled Degree. Revision Fees always use the current list at assessment.
 
-**Binding.** Reconstruct the displayed pair from the conversation's immutable source version
+**Binding.** After the identity and intake guards in §2.2, reconstruct the displayed pair from the conversation's immutable source version
 and Degree. Compare both totals with the applicable pair. If either differs, replace the offer
 and require another choice, even if the selected amount matches. Otherwise freeze
 `total = rush ? rushTotal : standard`, `deposit = finalPayment = total / 2` and the applicable
@@ -675,7 +732,7 @@ queue, and one in-process worker executes it.
 | Kind | Purpose | Dedupe key | Retry policy |
 |------|---------|------------|--------------|
 | `invoice.ensure` | Ensure link and enqueue payment message (§4.3); try immediately after commit | `invoice:<purpose>:<targetId>:ensure` | Same as message; coalesce pending work, allow explicit retry of exhausted work |
-| `telegram.send_message` | Deliver composed Persian bot message, ready notice, invoice message, or UI reply | Event-specific stable key (for example `order:<id>:ready`, `invoice:<id>:send`, `update:<updateId>:reply:1`) | Up to 8 attempts; exponential backoff from 5 s capped at 1 h; Telegram 429 honors `retry_after` |
+| `telegram.send_message` | Deliver Persian bot message, ready notice, invoice message, or UI reply (private Order details by reference only, §3.4) | Event-specific stable key (for example `order:<id>:ready`, `invoice:<id>:send`, `update:<updateId>:reply:1`) | Up to 8 attempts; exponential backoff from 5 s capped at 1 h; Telegram 429 honors `retry_after` |
 | `telegram.send_document` | Send Deliverable package by Order and version to Customer; forward revision `.docx` to Manager chat | `deliver:<orderId>:<version>`, `revision:<requestId>:docx:<fileUniqueId>` | Same as message |
 | `order.deadline_due` | Flag `deadline_missed_at` for late or missing first readiness (§7) | `order:<id>:deadline` | Up to 5 attempts, 1 min backoff |
 | `revision.deadline_due` | Flag `deadline_missed_at` for late or missing fulfilment (§7) | `revision:<id>:deadline` | Up to 5 attempts, 1 min backoff |
@@ -734,6 +791,7 @@ perform a lifecycle transition.
 | Failure | Behavior |
 |---------|----------|
 | Missing current price list | Block publication, new offers, binding and new fee assessments; return a Persian error. Never reseed at runtime. Frozen obligations, free confirmations and settlement need no current list. |
+| Pricing unavailable while a name save requires an offer | Roll back the answer, ID changes and prompt together. Keep the previously committed step and answer. Tell the Customer in Persian that the answer was not saved and must be entered again. An offer retired on edit opening stays retired. |
 | PostgreSQL unavailable | Webhook returns 5xx so Telegram retries; dashboard shows an error; scheduler retries later; no partial transaction commits. |
 | Telegram API down/slow | State already committed; outbound messages/documents stay queued and retry. Pre-checkout answer failure rejects payment in Telegram and the Customer retries. Login link or refund failure surfaces an error without changing local state (refund is recorded only after Telegram accepts). |
 | Process crash/restart | PostgreSQL state, jobs, challenges, and sessions survive; advisory lock is released; stale running jobs are reclaimed; stale temp files are cleaned at boot. Telegram retries unacknowledged updates; processed update ids are deduped. |
@@ -770,8 +828,8 @@ or re-rendered page with Persian error on guard failure.
 | `POST /manager/logout` | Session + CSRF | Delete session and clear cookie |
 | `GET /manager/prices` | Session | Current editor and publication history; optional exclusive `before` version cursor |
 | `POST /manager/prices` | Session + CSRF | Publish a complete list or return the original result for a retried form |
-| `GET /manager/orders` | Session | Orders queue/list with state, Deadline, overdue markers, unresolved delivery alerts, payment summary, filters (awaiting acceptance, active, delivered, cancelled) |
-| `GET /manager/orders/:orderId` | Session | Order detail: customer phone, details, Title, state, Deadline, Payments/refunds, Deliverable versions, Revision Requests, actions |
+| `GET /manager/orders` | Session | Orders queue/list with all three name entries (§5), state, Deadline, overdue markers, unresolved delivery alerts, payment summary, filters (awaiting acceptance, active, delivered, cancelled) |
+| `GET /manager/orders/:orderId` | Session | Order detail: customer phone, details, Title, all three name entries (§5), state, Deadline, Payments/refunds, Deliverable versions, Revision Requests, actions |
 | `POST /manager/orders/:orderId/accept` | Session + CSRF | Accept Order (Awaiting Acceptance → In Progress) |
 | `POST /manager/orders/:orderId/cancel` | Session + CSRF | Cancel Order in allowed states |
 | `POST /manager/orders/:orderId/deliverable` | Session + CSRF | Upload/relay `proposal.zip`: first ready, replacement before payment, or registration for a Confirmed Revision |
@@ -826,22 +884,35 @@ Main menu (reply keyboard): `فروشگاه` | `سفارش‌های من` | `پ�
      can continue without reselection even during a full pause.
   3. `نام رشته تحصیلی خود را وارد کنید` (free text for every Degree; §4.1)
   4. `عنوان پروپوزال خود را وارد کنید` (text)
-  5. Show both totals in Persian digits with عادی and `عجله دارم`. Persist a fresh offer UUID
+  5. `نام و نام خانوادگی دانشجو را وارد کنید` (Student Name)
+  6. `نام استاد(ان) راهنما خود را وارد کنید` (Supervisor Names, one message)
+  7. `نام استاد(ان) مشاور خود را وارد کنید` (Advisor Names, one message or `بدون مشاور`).
+     Save each answer before advancing. Resume at the first unanswered step, not at a
+     skipped advisor entry. Do not treat silence, blank text or menu navigation as skip.
+  8. Show both totals in Persian digits with عادی and `عجله دارم`. Persist a fresh offer UUID
      with Degree and applicable source version with the conversation and enqueue the prompt in the same commit.
      Buttons carry only `rush:<offerId>:no` or `rush:<offerId>:yes`. Verify chat ownership,
      Draft, step and offer ID before binding (§7). Never accept amounts from a callback.
-  6. If either total changed, commit a replacement offer and prompt
+  9. If either total changed, commit a replacement offer and prompt
      `قیمت‌ها تغییر کرده‌اند. لطفاً دوباره انتخاب کنید.` without setting Rush, quoting or invoicing.
      Otherwise clear the offer and show the frozen total, Deposit and Final Payment. The
      Deposit link follows via §4.3. Superseded buttons cannot select a newer offer.
 - `سفارش‌های من`: lists the Customer's Orders with Persian state labels; selecting an Order
-  shows details and state-appropriate actions: `ادامهٔ سفارش`, `ویرایش عنوان`,
+  shows the verified owner's details including names (§3.4, §5) and state-appropriate actions: `ادامهٔ سفارش`, `ویرایش عنوان`,
   `پرداخت پیش‌پرداخت`, `پرداخت تسویه`, `درخواست بازنگری`, `ویرایش درخواست بازنگری`,
   `پس گرفتن درخواست`, `دریافت فایل‌ها` (re-sends latest handed-off version). Payment actions resend
   the stored invoice message (or ensure the invoice first).
 - Awaiting Delivery: show `تسویه انجام شد؛ در انتظار تحویل`. Hide payment and Revision
   actions. The dashboard shows the pending version and recovery status. During revised delivery
   show In Revision and block another upload for that request.
+- Name edits: on the Price Offer and private Order details, show field buttons for answered
+  entries on an unquoted Draft: `ویرایش نام دانشجو`, `ویرایش استادان راهنما` and
+  `ویرایش استادان مشاور`. Include skipped advisors. Use `edit:<field>:<offerId>` on offers
+  and `name:<field>:<orderId>` on details, with field in `student|supervisors|advisors`.
+  Persist the target step and Draft ID, then repeat the corresponding prompt. Accept
+  `skip:<orderId>` only at the advisor step (including edit) and `cancel_edit:<orderId>`
+  only while editing. Cancel-edit retains all saved answers and resumes intake (§2.2);
+  it never cancels the Order. Hide name controls after Quote and reject stale writes.
 - Title edit: only in Draft / Awaiting Acceptance; `edit_title` captures the new text through
   Orders.updateTitle; after acceptance the action is hidden and a stale callback is rejected with
   a Persian message.
@@ -863,7 +934,7 @@ Main menu (reply keyboard): `فروشگاه` | `سفارش‌های من` | `پ�
 
 Guards throw typed domain errors (`DomainError` with a code); adapters map codes to Persian copy.
 Representative codes: `CUSTOMER_UNVERIFIED`, `ORDER_ACTIVE_EXISTS`, `ORDER_INCOMPLETE`,
-`INVALID_STATE_TRANSITION`, `TITLE_LOCKED`, `PAYMENT_REQUIRED`, `REVISION_ACTIVE_EXISTS`,
+`INVALID_STATE_TRANSITION`, `TITLE_LOCKED`, `NAMES_LOCKED`, `STALE_OFFER`, `PAYMENT_REQUIRED`, `REVISION_ACTIVE_EXISTS`,
 `REVISION_NOT_EDITABLE`, `INVALID_PRICE_LIST`, `PRICING_UNAVAILABLE`, `PACKAGE_INVALID`, `PACKAGE_TOO_LARGE`,
 `SHOP_PAUSED`, `DEGREE_DISABLED`, `HANDOFF_PENDING`, `PACKAGE_MISMATCH`, `DOCX_INVALID`, `AUTH_INVALID`, `INVALID_INPUT`.
 
@@ -894,12 +965,19 @@ interface Pricing {
   bind(savedDegree: Degree, shownVersion: bigint, rush: boolean): Promise<Choice<Quote>>;
   revisionFee(): Promise<{ version: bigint; stars: number }>;
 }
+type NameAnswer =
+  | { field: "student" | "supervisors"; text: string }
+  | { field: "advisors"; text: string | null }; // null = explicit skip or clear
 interface Orders {
   createDraft(customerPhone: string): Promise<Order>;
   selectDegree(orderId: string, degree: Degree): Promise<Order>;
   updateDraft(orderId: string, patch: Partial<{ university: string; major: string;
     title: string }>): Promise<Order>;
-  choose(orderId: string, shownVersion: bigint, rush: boolean): Promise<Choice<Order>>;
+  saveName(orderId: string, answer: NameAnswer): Promise<Order>;
+  retireOffer(orderId: string, expectedOfferId?: string): Promise<void>;
+  issueOffer(orderId: string): Promise<{ offerId: string; options: Options }>;
+  choose(orderId: string, offerId: string, shownVersion: bigint, rush: boolean):
+    Promise<{ kind: "bound"; value: Order } | { kind: "changed"; offerId: string; options: Options }>;
   updateTitle(orderId: string, title: string): Promise<Order>;
   recordDepositSettled(orderId: string): Promise<Order>;
   accept(orderId: string): Promise<Order>;
@@ -990,7 +1068,7 @@ interface Notifications {
 ```
 
 Application operations (entry points for adapters, each one `UnitOfWork.run`) include: verify
-contact, handle bot menu/callback/intake/title/revision updates, request login and verify login,
+contact, handle bot menu/callback/intake/name edit/title/revision updates, request login and verify login,
 review/publish prices, accept/cancel Order, upload Deliverable (prepare outside transaction, register inside), confirm
 Revision, settle successful Payment, answer pre-checkout, refund Payment, withdraw/update
 Revision, confirm handoff, retry or restore a failed send, and resend the latest delivered version. Tests target these operations and module
@@ -1093,6 +1171,12 @@ optional ephemeral temp; PostgreSQL data is never stored in the app container.
   pending packages before cutover; never trust a replacement upload as its own proof.
   Verify the expanded unique index and job counts before restarting. After a restore reconcile
   sends and charges since the backup before allowing retries.
+- **D11 rollout:** after the earlier upgrades, stop writers and verify that `orders` is empty
+  before applying the name constraints and new conversation steps. If not, halt for review;
+  do not invent names, infer skips or exempt old Quotes. Deploy the schema, bot and dashboard
+  together before opening intake. On a disposable copy, race edit and selection from two
+  sessions in both orders. Verify stale buttons cannot create invoices, quoted names cannot
+  change, and missing answers and explicit skips remain distinct after restart.
 - **Release checks:** record the verified ordinary XTR invoice bounds and Telegram source
   with the adapter; do not infer them from subscription limits. Before release, use a disposable
   PostgreSQL copy to check migration, restart, and competing sessions: hold a binding read
