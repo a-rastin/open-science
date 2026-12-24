@@ -38,6 +38,19 @@ Step-5
 - He can edit's it later until the manager accepts the order.
 
 Step-6
+- Goal: User types the name of the student.
+- Message: `نام و نام خانوادگی دانشجو را وارد کنید`
+
+Step-7
+- Goal: User types the name of the supervisor(s)
+- Message: `نام استاد(ان) راهنما خود را وارد کنید`
+
+Step-8
+- Goal: User types the name of the advisor(s)
+- Message: `نام استاد(ان) مشاور خود را وارد کنید`
+- This one can be empty
+
+Step-9
 - User sees the price.
 - Initial Base Prices by Degree from step 3:
 - Option-1: 1000 stars
