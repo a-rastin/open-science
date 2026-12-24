@@ -1,4 +1,5 @@
-import { randomUUID } from "node:crypto";
+import { managerStyles } from "./manager-styles";
+import { createHash, randomUUID } from "node:crypto";
 import {
   closeSync,
   mkdirSync,
@@ -124,7 +125,7 @@ const SECURITY_HEADERS: Record<string, string> = {
   "referrer-policy": "no-referrer",
   "x-content-type-options": "nosniff",
   "x-frame-options": "DENY",
-  "content-security-policy": "default-src 'none'; form-action 'self'; frame-ancestors 'none'",
+  "content-security-policy": `default-src 'none'; style-src 'sha256-${createHash("sha256").update(managerStyles).digest("base64")}'; form-action 'self'; frame-ancestors 'none'`,
 };
 
 function escapeHtml(value: string): string {
@@ -200,16 +201,22 @@ function isRevisionOverdue(request: RevisionRequest, now: Date): boolean {
   );
 }
 
-function htmlPage(title: string, body: string): string {
+function htmlPage(title: string, body: string, toolbar: string): string {
   return `<!doctype html>
 <html lang="fa" dir="rtl">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${title}</title>
+<style>${managerStyles}</style>
 </head>
 <body>
-<main>
+<header><div class="masthead">
+<div class="brand"><svg aria-hidden="true" width="36" height="36" viewBox="0 0 36 36" fill="none"><rect width="36" height="36" rx="9" fill="#22796e"/><path d="M7 10q5-1 11 3 6-4 11-3v15q-6-1-11 3-5-4-11-3zM18 13v15" stroke="white" stroke-width="2" stroke-linejoin="round"/></svg>علم باز</div>
+${toolbar}
+</div></header>
+<main class="${toolbar ? "workspace" : "compact"}">
+<p class="eyebrow">پنل مدیریت</p>
 <h1>${title}</h1>
 ${body}
 </main>
@@ -222,6 +229,7 @@ function render(
   title: string,
   body: string,
   headers: Record<string, string | string[]> = {},
+  toolbar = "",
 ): InjectResponse {
   return {
     statusCode,
@@ -230,7 +238,7 @@ function render(
       "content-type": "text/html; charset=utf-8",
       ...headers,
     },
-    body: htmlPage(title, body),
+    body: htmlPage(title, body, toolbar),
   };
 }
 
@@ -495,7 +503,9 @@ export function createServer({
     return render(
       status,
       title,
-      `${content}
+      content,
+      {},
+      `<nav aria-label="ناوبری مدیریت"><a href="/manager/orders">سفارش‌ها</a><a href="/manager/revisions">بازنگری‌ها</a></nav>
 <form method="post" action="/manager/logout">
 <input type="hidden" name="csrf_token" value="${csrf}">
 <button type="submit">خروج</button>
@@ -533,7 +543,7 @@ export function createServer({
     const nav = filters
       .map(([value, label]) => {
         const href = value ? `/manager/orders?filter=${value}` : "/manager/orders";
-        return `<a href="${href}">${label}</a>`;
+        return `<a href="${href}"${value === (filter ?? "") ? ' aria-current="true"' : ""}>${label}</a>`;
       })
       .join(" ");
     const items = await Promise.all(
@@ -551,11 +561,11 @@ export function createServer({
       }),
     );
     const listMarkup =
-      items.length > 0 ? `<ul>${items.join("\n")}</ul>` : "<p>سفارشی وجود ندارد.</p>";
+      items.length > 0 ? `<ul>${items.join("\n")}</ul>` : '<p class="empty">سفارشی وجود ندارد.</p>';
     return dashboard(
       session,
       "سفارش‌ها",
-      `<nav>${nav}</nav>
+      `<nav class="filters" aria-label="فیلتر سفارش‌ها">${nav}</nav>
 ${listMarkup}`,
     );
   }
@@ -593,7 +603,7 @@ ${listMarkup}`,
     const cancelAction = MANAGER_CANCELLABLE_STATES.includes(order.state)
       ? `<form method="post" action="/manager/orders/${encodeURIComponent(order.id)}/cancel">
 <input type="hidden" name="csrf_token" value="${escapeHtml(session.csrfToken)}">
-<button type="submit">لغو سفارش</button>
+<button class="danger" type="submit">لغو سفارش</button>
 </form>
 `
       : "";
@@ -603,7 +613,7 @@ ${listMarkup}`,
       (order.state === "in_revision" && Boolean(revisions))
         ? `<form method="post" action="/manager/orders/${encodeURIComponent(order.id)}/deliverable" enctype="multipart/form-data">
 <input type="hidden" name="csrf_token" value="${escapeHtml(session.csrfToken)}">
-<input type="file" name="package" accept=".zip,application/zip" required>
+<input type="file" name="package" aria-label="بستهٔ تحویل" accept=".zip,application/zip" required>
 <button type="submit">بارگذاری بستهٔ تحویل</button>
 </form>
 `
@@ -631,7 +641,7 @@ ${listMarkup}`,
                 read.refundedAt === null
                   ? `<form method="post" action="/manager/payments/${encodeURIComponent(payment.id)}/refund">
 <input type="hidden" name="csrf_token" value="${escapeHtml(session.csrfToken)}">
-<button type="submit">بازپرداخت پرداخت</button>
+<button class="danger" type="submit">بازپرداخت پرداخت</button>
 </form>`
                   : "";
               return `<li>
@@ -776,12 +786,11 @@ ${confirmForm}
       }),
     );
     const listMarkup =
-      items.length > 0 ? `<ul>${items.join("\n")}</ul>` : "<p>درخواست بازنگری وجود ندارد.</p>";
+      items.length > 0 ? `<ul>${items.join("\n")}</ul>` : '<p class="empty">درخواست بازنگری وجود ندارد.</p>';
     return dashboard(
       session,
       "درخواست‌های بازنگری",
-      `${flashBlock}<nav><a href="/manager/orders">سفارش‌ها</a></nav>
-${listMarkup}`,
+      `${flashBlock}${listMarkup}`,
     );
   }
 
