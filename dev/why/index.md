@@ -61,7 +61,7 @@ name: index
 ## M
 
 - [manager-auth.md](manager-auth.md) — challenge persistence before link delivery, in-memory forwarded-IP rate limiting, logout flash cookie, and single-session logout
-- [manager-dashboard.md](manager-dashboard.md) — optional Orders, Payments, Deliverables, and Operations (accept, cancel, and upload) server dependencies for earlier ticket harnesses
+- [manager-dashboard.md](manager-dashboard.md) — optional Orders, Payments, Deliverables, Operations (accept, cancel, and upload), and Pricing publication server dependencies for earlier ticket harnesses
 
 ## N
 
@@ -70,7 +70,7 @@ name: index
 ## O
 
 - [operations.md](operations.md) — hand-written SQL migration against the Drizzle ORM/drizzle-kit design (open conflict), per-migration transactions with applied-record inside the transaction, the open `lastDatabaseUrlConnect` workaround for zero-arity connect callbacks, and version-2 definition-pattern dropping of unnamed legacy Order constraints
-- [ordering.md](ordering.md) — frozen quotes, the even-total halves rule, Title-lock enforcement on save, actor-state cancellation matrix, stored acceptance Deadlines, atomic Deadline job scheduling with job-carried retry policy, exponential backoff with Telegram 429 override, missed-marker side-effect boundary, optional conditional repository updates, overdue marker precedence, and static version-1 Pricing fallback versus repository-backed fail-closed pricing
+- [ordering.md](ordering.md) — frozen quotes, the even-total halves rule, Title-lock enforcement on save, actor-state cancellation matrix, stored acceptance Deadlines, atomic Deadline job scheduling with job-carried retry policy, exponential backoff with Telegram 429 override, missed-marker side-effect boundary, optional conditional repository updates, overdue marker precedence, static version-1 Pricing fallback versus repository-backed fail-closed pricing, gateway-adapter-owned XTR invoice limits with a duplicated Pricing default, and an optional PricingRepository transaction seam for publication
 
 ## P
 

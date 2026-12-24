@@ -330,3 +330,74 @@ missing. Rewriting earlier tests edits their seams for this ticket, and a reposi
 fallback would hide a missing pointer from publication, offers, binding, and assessment contrary
 to the specification.
 
+## Telegram XTR invoice limits live on the gateway adapter and default inside Pricing
+
+**Id:** 253c5efd-4413-406e-95db-fbb7d4f38aa3
+**Type:** decision
+**Type:** workaround
+**Status:** active
+**Evidence:** inferred
+**Source:** dev/specs/spec-08.md Implementation Decisions ("Manager Dashboard and Pricing"); dev/tickets/spec-08/ticket-02.md; `src/app/adapters/telegram.ts` (`TELEGRAM_XTR_INVOICE_LIMITS`, `TELEGRAM_XTR_INVOICE_LIMITS_SOURCE`, `TelegramBotGateway.invoiceLimits`); `src/app/adapters/postgres.ts` (`WiringDependencies.gateway.invoiceLimits`, `createPricingFor`); `src/modules/ordering/index.ts` (`DEFAULT_INVOICE_LIMITS`, `InvoiceLimits`, `PricingOptions.invoiceLimits`, `validatePriceList`); tests/tdd/spec-08-ticket-02-harness.ts (`DEFAULT_INVOICE_LIMITS`), tests/tdd/spec-08-ticket-02-test-03.ts; commit 82c4118
+**Revisit when:** the Telegram adapter stops supplying invoice limits, the XTR range changes, or Pricing validation requires configured limits instead of a fallback
+
+The Telegram bot adapter exports the ordinary XTR invoice limits (1 to 10,000 Stars) and the
+`createInvoiceLink` documentation URL next to the gateway, and `createPostgresEnvironment`
+forwards `gateway.invoiceLimits` into `createPricing`. Pricing stores its own
+`DEFAULT_INVOICE_LIMITS` with the same 1–10,000 range and uses it whenever
+`PricingOptions.invoiceLimits` is omitted, as in unconfigured `createPricing()` and earlier
+ticket harnesses; `validatePriceList` checks each base half, each base-plus-surcharge half,
+and the whole Revision Fee locally against those limits.
+
+**Reason:** the specification requires the ordinary XTR limits and their Telegram source to be
+recorded with the Gateway adapter rather than inferred from subscription limits, while Pricing
+must validate publication locally without network calls and remains a module that can be
+constructed without a gateway. Passing the adapter's limits through wiring keeps the source of
+truth at Telegram's boundary, and defaulting to the same range keeps no-options Pricing and
+earlier harnesses constructing Pricing without limit configuration working instead of rewriting
+those seams. The trade-off is that production wiring which omits `invoiceLimits` silently
+validates against the duplicated constants, and a Telegram limit change requires updating both
+the adapter and the Pricing default.
+
+**Rejected alternative:** hard-code limits only in Pricing, make `invoiceLimits` required, or
+have Pricing query or import the Telegram adapter. Hard-coding alone would leave the adapter
+without a recorded source and give the module a Telegram policy without configuration;
+requiring limits would force earlier harnesses and the unconfigured `createPricing()` path to
+adopt the new option; importing the adapter would couple Pricing to the Telegram boundary and
+contradict local validation.
+
+## Price publication runs inside an optional PricingRepository transaction seam
+
+**Id:** 26d37383-0e53-4f68-be59-5b0038d2b7b2
+**Type:** decision
+**Type:** workaround
+**Status:** active
+**Evidence:** inferred
+**Source:** dev/specs/spec-08.md Implementation Decisions ("Manager Dashboard and Pricing"); dev/tickets/spec-08/ticket-02.md; `src/modules/ordering/index.ts` (`PricingRepository.transaction`, `Pricing.publish`, `lockCurrentForUpdate`, `findByFormId`, `commitPublication`); `src/app/adapters/postgres.ts` (`createPricingRepository`, `createPricingFor` transaction wiring); tests/tdd/spec-08-ticket-01-harness.ts (`FakePricingRepository`); tests/tdd/spec-08-ticket-02-harness.ts (`FakePricingRepository.commitPublication` snapshot rollback), tests/tdd/spec-08-ticket-02-test-04.ts; commit 82c4118
+**Revisit when:** every PricingRepository implementation supplies `transaction`, the earlier ticket-01 fake stops being used, or publication atomicity moves out of the repository seam
+
+`PricingRepository` declares an optional `transaction(work)` method. In PostgreSQL,
+`createPricingRepository(db, transaction)` binds a transaction runner that opens a UnitOfWork
+when none is active and passes a repository bound to the transaction client;
+`Pricing.publish` wraps locking the pointer `FOR UPDATE`, replay lookup by form ID, and
+next-version insertion in `repository.transaction` when present, otherwise runs those steps
+directly. The ticket-01 `FakePricingRepository` implements no `transaction`, so the
+ticket-02 fake subclass instead snapshots versions and pointer in `commitPublication` and
+restores them when the injected commit failure is thrown.
+
+**Reason:** publication must lock the fixed current pointer before checking replay and advance
+version plus pointer atomically under READ COMMITTED, but ticket-01 fakes already implement only
+read methods and the ticket-02 tests need to inject failures without adding a transaction
+wrapper to every fake. Making the seam optional lets the PostgreSQL adapter provide a real
+transaction and keeps earlier repository fakes compiling. The trade-off is that an adapter
+omitting `transaction` executes lock, replay check, and commit without a surrounding
+transaction, so concurrency safety and rollback then depend on the individual adapter or fake
+(the ticket-02 fake manually restores its snapshot on failure) rather than on Publishing's
+orchestration.
+
+**Rejected alternative:** require `transaction` on `PricingRepository` and update every
+earlier fake, or accept a plain database handle and open the transaction inside Pricing.
+Requiring it rewrites earlier ticket test seams for a later ticket; opening transactions inside
+the domain module would cross the module/adapter boundary and duplicate how other repositories
+receive transaction scopes. Leaving publication without a seam and relying on individual
+repository calls would not hold the lock and insert/advance atomically.
+
