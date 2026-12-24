@@ -170,7 +170,10 @@ const SHOP_TEXT = [
 ].join("\n");
 
 const UNIVERSITY_PROMPT = "نام دانشگاه محل تحصیل خود را بنویسید.";
+const UNIVERSITY_PROMPT_FIVE_DEGREES = "نام دانشگاه محل تحصیل خود را وارد کنید";
 const DEGREE_PROMPT = "لطفا مقطع تحصیلی خود را انتخاب کنید.";
+const DEGREE_PROMPT_FIVE_DEGREES = "مقطع تحصیلی خود را انتخاب کنید";
+const SHOP_PAUSED_NOTICE = "ثبت سفارش جدید موقتاً متوقف است.";
 const MAJOR_PROMPT = "رشتهٔ تحصیلی خود را انتخاب کنید.";
 const TITLE_PROMPT = "عنوان پروپوزال خود را بنویسید.";
 const EDIT_TITLE_PROMPT = "عنوان جدید پروپوزال خود را بنویسید.";
@@ -469,16 +472,32 @@ export function createOperations({
     return gateway.sendMessage({ chatId, text, replyMarkup });
   }
 
+  async function expandedPricing(): Promise<boolean> {
+    return uow.run((scope) => scope.orders.usesExpandedPricing());
+  }
+
+  async function universityPromptText(): Promise<string> {
+    return (await expandedPricing())
+      ? UNIVERSITY_PROMPT_FIVE_DEGREES
+      : UNIVERSITY_PROMPT;
+  }
+
+  async function degreePromptText(): Promise<string> {
+    return (await expandedPricing())
+      ? DEGREE_PROMPT_FIVE_DEGREES
+      : DEGREE_PROMPT;
+  }
+
   async function askUniversity(chatId: string, draftOrderId: string) {
     await uow.run((scope) =>
       scope.conversations.save({ chatId, step: "university", draftOrderId }),
     );
-    await send(chatId, UNIVERSITY_PROMPT);
+    await send(chatId, await universityPromptText());
   }
 
   async function askDegree(chatId: string, draftOrderId: string) {
     await uow.run((scope) => scope.conversations.save({ chatId, step: "degree", draftOrderId }));
-    await send(chatId, DEGREE_PROMPT, degreeKeyboard());
+    await send(chatId, await degreePromptText(), degreeKeyboard());
   }
 
   async function askMajor(chatId: string, draftOrderId: string, degree: Degree) {
@@ -526,21 +545,64 @@ export function createOperations({
   }
 
   async function acceptDeclaration(chatId: string) {
-    let draft: Order;
+    let accepted: { draft: Order; expanded: boolean };
     try {
-      draft = await uow.run(async (scope) => {
+      accepted = await uow.run(async (scope) => {
         const customer = await scope.customers.requireByChat(chatId);
-        return scope.orders.createDraft(customer.phone);
+        const conversation =
+          typeof scope.conversations.lock === "function"
+            ? await scope.conversations.lock(chatId)
+            : await scope.conversations.get(chatId);
+        const active = await scope.orders.findActiveForCustomer(customer.phone);
+        if (active) {
+          if (
+            active.state === "draft" &&
+            conversation?.draftOrderId === active.id
+          ) {
+            return {
+              draft: active,
+              expanded: await scope.orders.usesExpandedPricing(),
+            };
+          }
+          throw new DomainError(
+            "ORDER_ACTIVE_EXISTS",
+            ACTIVE_ORDER_EXISTS_MESSAGE,
+          );
+        }
+        const draft = await scope.orders.createDraft(customer.phone);
+        const expanded = await scope.orders.usesExpandedPricing();
+        await scope.conversations.save({
+          chatId,
+          step: "university",
+          draftOrderId: draft.id,
+        });
+        return { draft, expanded };
       });
     } catch (error) {
       if (isDomainError(error, "ORDER_ACTIVE_EXISTS")) {
         await send(chatId, ACTIVE_ORDER_EXISTS_MESSAGE);
         return;
       }
+      if (isDomainError(error, "SHOP_PAUSED")) {
+        await send(chatId, SHOP_PAUSED_NOTICE);
+        return;
+      }
+      if (isDomainError(error, "PRICING_UNAVAILABLE")) {
+        await send(
+          chatId,
+          error instanceof DomainError
+            ? error.message
+            : PRICING_UNAVAILABLE_MESSAGE,
+        );
+        return;
+      }
       throw error;
     }
 
-    await askUniversity(chatId, draft.id);
+    await send(
+      chatId,
+      accepted.expanded ? UNIVERSITY_PROMPT_FIVE_DEGREES : UNIVERSITY_PROMPT,
+    );
   }
 
   async function submitUniversity(chatId: string, draftOrderId: string, university: string) {
@@ -549,7 +611,7 @@ export function createOperations({
     } catch (error) {
       if (!isDomainError(error, "INVALID_INPUT")) throw error;
       await send(chatId, INVALID_INPUT_MESSAGE);
-      await send(chatId, UNIVERSITY_PROMPT);
+      await send(chatId, await universityPromptText());
       return;
     }
 
@@ -578,7 +640,7 @@ export function createOperations({
     } catch (error) {
       if (!isDomainError(error, "INVALID_INPUT")) throw error;
       await send(chatId, INVALID_INPUT_MESSAGE);
-      await send(chatId, DEGREE_PROMPT, degreeKeyboard());
+      await send(chatId, await degreePromptText(), degreeKeyboard());
       return;
     }
 
@@ -1064,7 +1126,39 @@ export function createOperations({
   }
 
   async function sendShop(chatId: string) {
-    await uow.run((scope) => scope.customers.requireByChat(chatId));
+    let resumed: { draft: Order } | { paused: boolean };
+    try {
+      resumed = await uow.run(async (scope) => {
+        const customer = await scope.customers.requireByChat(chatId);
+        const active = await scope.orders.findActiveForCustomer(customer.phone);
+        if (active?.state === "draft") return { draft: active };
+        const paused = await scope.orders.isIntakePaused();
+        return { paused };
+      });
+    } catch (error) {
+      if (isDomainError(error, "PRICING_UNAVAILABLE")) {
+        await send(
+          chatId,
+          error instanceof DomainError
+            ? error.message
+            : PRICING_UNAVAILABLE_MESSAGE,
+        );
+        return;
+      }
+      throw error;
+    }
+    if ("draft" in resumed) {
+      await send(
+        chatId,
+        orderDetailText(resumed.draft),
+        orderActionsKeyboard(resumed.draft),
+      );
+      return;
+    }
+    if (resumed.paused) {
+      await send(chatId, SHOP_PAUSED_NOTICE);
+      return;
+    }
     await send(chatId, SHOP_TEXT, declarationKeyboard());
   }
 

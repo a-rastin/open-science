@@ -403,7 +403,11 @@ export interface Ticket04WorldOptions {
 }
 
 export function createSpec09Ticket04World(options: Ticket04WorldOptions = {}) {
-  const config = parseConfig({ ...VALID_ENV, ...(options.env ?? {}) });
+  const config = parseConfig({
+    ...VALID_ENV,
+    SESSION_TTL_SECONDS: "2678400",
+    ...(options.env ?? {}),
+  });
   const managerAuthRepository = new FakeManagerAuthRepository();
   const clock = createClock(options.initialNow ?? NOW);
   const idSource = new FakeIdSource();

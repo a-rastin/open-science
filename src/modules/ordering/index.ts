@@ -127,6 +127,8 @@ export function isOrderOverdue(order: Order, now: Date): boolean {
 
 export interface Orders {
   createDraft(customerPhone: string): Promise<Order>;
+  isIntakePaused(): Promise<boolean>;
+  usesExpandedPricing(): Promise<boolean>;
   lock?(orderId: string): Promise<Order | null>;
   updateDraft(orderId: string, patch: DraftPatch): Promise<Order>;
   offerOptions(orderId: string): Promise<PriceOptions>;
@@ -248,6 +250,7 @@ export interface Pricing {
   ): Promise<PricingChoice<VersionedQuote>>;
   getCurrent(): Promise<PriceVersion | null>;
   getVersion(version: number): Promise<PriceVersion | null>;
+  getIntakeStatus(): Promise<{ paused: boolean; expanded: boolean }>;
   assessRevisionFee(): Promise<RevisionFeeAssessment>;
   editor(): Promise<PricingEditor>;
   publish(
@@ -512,6 +515,9 @@ export function createPricing(options?: PricingOptions): Pricing {
       async getVersion(version) {
         return version === 1 ? structuredClone(VERSION_ONE) : null;
       },
+      async getIntakeStatus() {
+        return { paused: false, expanded: false };
+      },
       async assessRevisionFee() {
         return {
           feeStars: VERSION_ONE.revisionFee,
@@ -543,6 +549,32 @@ export function createPricing(options?: PricingOptions): Pricing {
       throw new DomainError("PRICING_UNAVAILABLE", "قیمت‌ها در دسترس نیستند.");
     }
     return current;
+  }
+  async function currentVersionShared(): Promise<PriceVersion> {
+    const pointer =
+      typeof repository.lockCurrentForShare === "function"
+        ? await repository.lockCurrentForShare()
+        : await repository.getCurrent();
+    if (!pointer) {
+      throw new DomainError("PRICING_UNAVAILABLE", "قیمت‌ها در دسترس نیستند.");
+    }
+    const current = await repository.getVersion(pointer.version);
+    if (!current) {
+      throw new DomainError("PRICING_UNAVAILABLE", "قیمت‌ها در دسترس نیستند.");
+    }
+    return current;
+  }
+  async function getIntakeStatus(): Promise<{ paused: boolean; expanded: boolean }> {
+    const current = await currentVersionShared();
+    const expanded = current.subspecialtyBase !== undefined;
+    const paused =
+      expanded &&
+      current.subspecialtyEnabled === false &&
+      current.clinicalEnabled === false &&
+      current.professionalEnabled === false &&
+      current.phdEnabled === false &&
+      current.mastersEnabled === false;
+    return { paused, expanded };
   }
   async function quoteVersion(input: {
     degree: Degree;
@@ -678,6 +710,7 @@ export function createPricing(options?: PricingOptions): Pricing {
     getVersion(version) {
       return repository.getVersion(version);
     },
+    getIntakeStatus,
     async assessRevisionFee() {
       const current =
         typeof repository.lockCurrentForShare === "function"
@@ -781,7 +814,24 @@ export function createOrders({ repository, pricing, clock, idSource }: OrdersDep
         : repository.getById(orderId);
     },
 
+    async isIntakePaused() {
+      const status = await pricing.getIntakeStatus();
+      return status.paused;
+    },
+
+    async usesExpandedPricing() {
+      const current = await pricing.getCurrent();
+      return current?.subspecialtyBase !== undefined;
+    },
+
     async createDraft(customerPhone) {
+      const status = await pricing.getIntakeStatus();
+      if (status.paused) {
+        throw new DomainError(
+          "SHOP_PAUSED",
+          "ثبت سفارش جدید موقتاً متوقف است.",
+        );
+      }
       const now = clock.now();
       const order: Order = {
         id: idSource.next(),
