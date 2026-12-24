@@ -88,3 +88,36 @@ previous callback is called again or why state lives at module scope across invo
 **Alternative:** unknown. Rejected alternatives are not recorded. The module-global state also
 means one command invocation can re-run a stale connection closure from an earlier call or
 test in the same process.
+
+## Version-2 migration drops unnamed legacy Order constraints by definition pattern
+
+**Id:** 3b3b790b-1bdc-4c12-8e49-2ed3026ba519
+**Type:** workaround
+**Status:** active
+**Evidence:** inferred
+**Source:** dev/specs/spec-08.md Implementation Decisions ("Manual release checks") and dev/tickets/spec-08/ticket-01.md; `src/db/migrations/0001_initial_schema.sql` (`orders` table CHECK constraints); `src/db/migrations/0002_price_versions.sql` (constraint-dropping DO block, `orders_quote_fields_check`, `orders_quote_amounts_check`, `orders_complete_after_draft_check`); commit 72ac743
+**Revisit when:** a fresh baseline names the 0001 Order constraints explicitly, or later migrations must alter more unnamed table constraints
+
+`0001_initial_schema.sql` declared its `orders` table CHECK constraints without names, so
+PostgreSQL generated their names. `0002_price_versions.sql` loops over
+`pg_constraint` rows for `orders` with `contype = 'c'` and drops every constraint whose
+`pg_get_constraintdef` contains `state = 'draft'` or
+`total_stars = (deposit_stars + final_payment_stars)`, then adds the named replacements
+`orders_quote_fields_check`, `orders_quote_amounts_check`, and
+`orders_complete_after_draft_check`. The replacements allow a Cancelled Order as well as a
+Draft to lack a quote, and include `quote_version` in the all-present-or-all-absent set.
+
+**Reason:** the migration is forward-only and runs against databases where 0001 is already
+recorded, so re-editing 0001 would not change existing schemas. Auto-generated constraint names
+depend on declaration order and PostgreSQL's naming rules rather than a schema contract, so
+matching definitions finds the legacy constraints to replace without relying on those names.
+Cancelled Orders must be allowed to lack quote fields because cancellation does not require a
+complete quote and the design permits Draft and Cancelled to omit them.
+
+**Rejected alternative:** hard-code PostgreSQL's generated constraint names, alter
+`0001_initial_schema.sql` in place, or drop every CHECK constraint on `orders`. Hard-coded
+names are brittle across baselines; editing 0001 does not upgrade existing databases; and
+dropping all checks would erase the Degree/Major, timestamp, and quote-pairing constraints.
+The trade-off is that definition matching depends on the legacy constraint text, so wording
+changes in a fresh baseline could leave an old constraint in place.
+

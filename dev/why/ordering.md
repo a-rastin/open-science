@@ -290,3 +290,43 @@ without Manager judgment, and unconditional marking would let late jobs alter de
 in-revision, or cancelled Orders. Recording the stored `deadlineAt` instead of the run's Clock
 time, or overwriting the marker on each retry, was also rejected because it conflates the
 agreed due instant with the first observed miss and would make a retry change history.
+
+## Unconfigured Pricing serves static version-1 rates while repository-backed Pricing fails closed
+
+**Id:** 2a6ceea7-d25d-4ba3-aa42-f305adfe2313
+**Type:** decision
+**Type:** workaround
+**Status:** active
+**Evidence:** inferred
+**Source:** dev/specs/spec-08.md Implementation Decisions ("Manager Dashboard and Pricing", "Invoicing and recovery") and dev/tickets/spec-08/ticket-01.md; `src/modules/ordering/index.ts` (`VERSION_ONE`, `createPricing`, `Pricing`); `src/modules/revisions/index.ts` (`pricing = createPricing()`); `src/app/adapters/postgres.ts` (`createPricingRepository`, `createPricingFor`); tests/tdd/spec-02-ticket-01-test-01.ts; tests/tdd/spec-08-ticket-01-test-01.ts, tests/tdd/spec-08-ticket-01-harness.ts; commit 72ac743
+**Revisit when:** earlier tests and harnesses stop constructing `createPricing()` without a repository, production stops injecting a `PricingRepository`, or the version-1 seed moves out of the migration
+
+`createPricing` takes optional `{ repository, clock }`. With no options it returns an
+in-memory implementation backed by the constant `VERSION_ONE` (800, 1000, 150, 100 and
+`publishedAt` 2026-01-15T10:00:00Z, with no Manager chat or form ID): `getCurrent` and
+`getVersion(1)` clone that version, `getVersion` returns null for any other version, and
+`quote`/`quoteVersion` compute synchronously from it. `createRevisions` defaults its
+optional `pricing` dependency to this unconfigured factory. With a repository,
+`createPricing` reads the current pointer and version rows asynchronously, makes `quote`
+and `quoteVersion` return Promises, returns `null` from `getCurrent` when the pointer is
+missing, and throws `PRICING_UNAVAILABLE` from `quoteVersion`, `quote`, and Revisions'
+`assessFee` rather than substituting version 1. `createOrders` awaits
+`pricing.quoteVersion` and stores both the quote and `quoteVersion`. Production wiring in
+`createPostgresEnvironment` always supplies the database-backed Pricing to every Ordering,
+Revisions, and Operations scope.
+
+**Reason:** spec-08 gives the database pointer and version table ownership of prices and forbids
+substituting initial rates when the current list is absent, so the repository path fails closed.
+Earlier spec-02–06 tests and harnesses call `createPricing()` and compose Revisions without a
+Pricing dependency, and spec-02 pricing tests read `pricing.quote(...)` synchronously, so
+keeping a no-options synchronous version-1 path preserves those seams without rewriting them for
+a later ticket. The trade-off is that an unconfigured Pricing silently returns stale initial
+rates and callers of `quote` must tolerate a sync-or-async result; only production composition
+guarantees the pointer is consulted.
+
+**Rejected alternative:** make `repository` required and migrate every earlier harness and test
+to async pricing, or fall back to version 1 inside repository-backed Pricing when the pointer is
+missing. Rewriting earlier tests edits their seams for this ticket, and a repository-path
+fallback would hide a missing pointer from publication, offers, binding, and assessment contrary
+to the specification.
+

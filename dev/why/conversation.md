@@ -101,3 +101,34 @@ earlier ticket fakes, or clear by scanning conversations from the application la
 because the first changes earlier tickets' seam and the second exposes list/scan operations the
 conversation interface does not own. The trade-off is that an adapter omitting the optional
 method silently skips Draft-reference cleanup.
+
+## Pending offer fields are optional on conversation save and validated by the PostgreSQL adapter
+
+**Id:** 067fbf3c-e58d-4848-b2fb-60b15b8f0157
+**Type:** decision
+**Type:** workaround
+**Status:** active
+**Evidence:** inferred
+**Source:** dev/specs/spec-08.md Implementation Decisions ("Customer choice and binding"); dev/tickets/spec-08/ticket-01.md; `src/app/adapters/postgres.ts` (`createConversationStore.get`, `save`); `src/app/operations/index.ts` (`Conversation`, `OperationsScope.conversations.save`); `src/db/migrations/0002_price_versions.sql` (`bot_conversations_offer_fields_check`); tests/tdd/spec-08-ticket-01-test-04.ts; commit 72ac743
+**Revisit when:** every conversation adapter persists offer fields, or offer binding moves into a shared domain module with its own repository seam
+
+Conversation `save` accepts optional `offerId` and `offerVersion` defaulting to null, and
+`get` returns both (null for legacy rows). The PostgreSQL adapter rejects a save with only one
+of the pair and a save with an offer but no `draftOrderId` using `INVALID_INPUT` Persian
+messages; migration 0002 adds the matching CHECK that the two offer columns are both absent or
+both present with a Draft. Legacy rows and saves omitting the fields remain readable and
+resumable with both absent.
+
+**Reason:** spec-08 requires the pending offer UUID and price version to be stored together
+against the conversation and Draft, while earlier conversation fakes and callers implement
+only `step` and `draftOrderId` and must keep working during the rollout of later offer
+tickets. Enforcing the pairing in the PostgreSQL adapter and table constraint protects every
+caller of the store, including future Operations writers, without requiring earlier fakes to
+adopt the new fields. The trade-off is that validation lives in the adapter rather than a
+domain module, so in-memory test fakes can still store a mismatched pair.
+
+**Rejected alternative:** make the offer fields required on `Conversation`/`save` and update all
+earlier conversation fakes, or rely only on future Operations code to pass a paired offer.
+Requiring them edits earlier tickets' seams; caller-only checks leave other store callers and
+direct database writes able to persist a half offer or an offer detached from its Draft.
+

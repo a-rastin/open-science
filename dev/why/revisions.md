@@ -229,3 +229,35 @@ The existing deliverable upload form and route accept an In Revision Order only 
 **Reason:** confirmation after a fee refund must visibly re-send the existing fee message without duplicating the invoice, Payment, or per-invoice scheduler state. The stored payment message was originally sent through a deduped invoice job keyed to the invoice, so rescheduling alone cannot deliver fresh after a prior send; an immediate post-commit attempt makes the rejected confirmation actually resend it. Keeping the send after commit and outside the rollback means an external Telegram call cannot undo or block the committed fee setup and unpaid outcome, matching the other immediate-send paths. The trade-off is that this resend is best-effort and not durably retried: if Telegram fails after commit, only an existing pending job can retry, or the Manager or Customer must trigger the action again.
 
 **Rejected alternative:** rely only on rescheduling the deduped `invoice:<invoiceId>:send` job, or mint a per-confirmation dedupe key or durable job row. Relying only on the stable key leaves the Customer without a new message once the original job ran; a fresh key or row adds scheduler state for a resend and needs lifecycle cleanup. Sending inside the transaction or turning a send failure into a different error was also rejected because the unpaid gate and committed fee artifacts must stand even when Telegram is temporarily unavailable, and a transaction rollback cannot undo an external send.
+
+## Incomplete stored Revision Fee assessment is priced at confirmation instead of rejected
+
+**Id:** ca69edf4-6ae5-4e87-920d-7e2bd1661131
+**Type:** workaround
+**Status:** active
+**Evidence:** inferred
+**Source:** dev/specs/spec-08.md Implementation Decisions ("Revision Fee assessment"); dev/tickets/spec-08/ticket-01.md; `src/modules/revisions/index.ts` (`assessFee`, `markFeeRequired`, `confirmFee`); `src/db/migrations/0002_price_versions.sql` (`revision_requests_fee_check`, `revision_fee_immutable_trigger`); commit 72ac743
+**Revisit when:** every stored fee-required request is guaranteed assessed and validated before confirmation, or an incomplete assessment must fail rather than be priced at the current version
+
+New assessments in `submit` and `markFeeRequired` freeze `feeStars` and `feeVersion` from
+the current Pricing pointer together with `feeRequired`. `confirmFee` keeps the stored pair
+only when `feeRequired` is true and both values are positive integers; otherwise it calls
+`assessFee(clock.now())` and writes the current Revision Fee and version with
+`feeRequired: true`. Production migration 0002 backfills existing `fee_required` requests to
+100 Stars and version 1, adds a CHECK that requires a positive fee and version exactly when
+required, and blocks later changes once required; earlier Revisions harnesses do not enforce
+that invariant and can still present a fee-required request lacking the new fields.
+
+**Reason:** spec-08 requires edits, retries, refunds, and confirmation to preserve an existing
+assessment, but earlier spec-05/06 harness fixtures construct `feeRequired: true` requests
+before the fee columns existed and must remain confirmable. The fallback reprices only a request
+that has no usable assessment, while the repository check and immutability trigger prevent
+migrated or newly written rows from carrying a half assessment. The trade-off is that a
+malformed fee-required row bypassing those guards is silently priced at the current version at
+confirmation rather than raising an invariant error.
+
+**Rejected alternative:** throw on a fee-required request with missing or invalid fee fields, or
+hard-code 100 Stars and version 1 as the fallback. Throwing would require rewriting earlier
+harnesses and could block a legitimate legacy request; hard-coding version 1 would ignore the
+configured pointer and mask corrupted data while duplicating the migration seed in code.
+

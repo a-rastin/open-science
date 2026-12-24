@@ -33,7 +33,7 @@ name: index
 ## C
 
 - [configuration.md](configuration.md) — required `LOG_LEVEL` versus spec-07 user story 3's promised default (open conflict)
-- [conversation.md](conversation.md) — resume from Order fields, menu interception during intake, atomic conversation clear on cancellation, and Manager Draft-reference lookup
+- [conversation.md](conversation.md) — resume from Order fields, menu interception during intake, atomic conversation clear on cancellation, Manager Draft-reference lookup, and optional pending-offer persistence with pair/Draft validation
 
 ## D
 
@@ -69,8 +69,8 @@ name: index
 
 ## O
 
-- [operations.md](operations.md) — hand-written SQL migration against the Drizzle ORM/drizzle-kit design (open conflict), per-migration transactions with applied-record inside the transaction, and the open `lastDatabaseUrlConnect` workaround for zero-arity connect callbacks
-- [ordering.md](ordering.md) — frozen quotes, the even-total halves rule, Title-lock enforcement on save, actor-state cancellation matrix, stored acceptance Deadlines, atomic Deadline job scheduling with job-carried retry policy, exponential backoff with Telegram 429 override, missed-marker side-effect boundary, optional conditional repository updates, and overdue marker precedence
+- [operations.md](operations.md) — hand-written SQL migration against the Drizzle ORM/drizzle-kit design (open conflict), per-migration transactions with applied-record inside the transaction, the open `lastDatabaseUrlConnect` workaround for zero-arity connect callbacks, and version-2 definition-pattern dropping of unnamed legacy Order constraints
+- [ordering.md](ordering.md) — frozen quotes, the even-total halves rule, Title-lock enforcement on save, actor-state cancellation matrix, stored acceptance Deadlines, atomic Deadline job scheduling with job-carried retry policy, exponential backoff with Telegram 429 override, missed-marker side-effect boundary, optional conditional repository updates, overdue marker precedence, and static version-1 Pricing fallback versus repository-backed fail-closed pricing
 
 ## P
 
@@ -80,7 +80,7 @@ name: index
 
 ## R
 
-- [revisions.md](revisions.md) — optional Revisions and Manager-chat wiring for earlier Operations harnesses, payload-carried .docx forward jobs bypassing Deliverable release lookup, fee-required fallback when no first delivered Deliverable anchors the window, per-request Revision Fee invoice keying, submission rollback on invoice-link failure, fixed 100-Star pre-checkout amount enforcement, request-scoped pre-checkout and settlement eligibility, ignored unknown request targets, withdrawal keeping paid fees unrefunded, and post-commit settlement reply without durable retry, deferred commit of fee setup on unpaid confirmation, and in-transaction conditional free-to-fee fall-through at confirmation, and revision fulfilment branching in the deliverable upload with a dedicated guarded return to Delivered, and Confirmed-scoped revision deadline marking and overdue visibility with silent stale-job completion, plus best-effort post-commit fee-message resend on unpaid confirmation
+- [revisions.md](revisions.md) — optional Revisions and Manager-chat wiring for earlier Operations harnesses, payload-carried .docx forward jobs bypassing Deliverable release lookup, fee-required fallback when no first delivered Deliverable anchors the window, per-request Revision Fee invoice keying, submission rollback on invoice-link failure, fixed 100-Star pre-checkout amount enforcement, request-scoped pre-checkout and settlement eligibility, ignored unknown request targets, withdrawal keeping paid fees unrefunded, and post-commit settlement reply without durable retry, deferred commit of fee setup on unpaid confirmation, and in-transaction conditional free-to-fee fall-through at confirmation, and revision fulfilment branching in the deliverable upload with a dedicated guarded return to Delivered, and Confirmed-scoped revision deadline marking and overdue visibility with silent stale-job completion, best-effort post-commit fee-message resend on unpaid confirmation, and confirmFee current-price fallback for incomplete fee assessment
 
 ## S
 
