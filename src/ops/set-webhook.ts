@@ -82,3 +82,13 @@ export async function runSetWebhookCommand({
     return 1;
   }
 }
+
+if (
+  typeof require !== "undefined" &&
+  typeof module !== "undefined" &&
+  require.main === module
+) {
+  void runSetWebhookCommand({ env: process.env }).then((code) => {
+    process.exitCode = code;
+  });
+}

@@ -4,10 +4,15 @@ export interface TelegramButton {
   text: string;
   callback_data?: string;
   url?: string;
+  request_contact?: boolean;
+  request_location?: boolean;
 }
 
 export interface ReplyMarkup {
-  inline_keyboard: TelegramButton[][];
+  inline_keyboard?: TelegramButton[][];
+  keyboard?: TelegramButton[][];
+  resize_keyboard?: boolean;
+  one_time_keyboard?: boolean;
 }
 
 export interface MessageContent {

@@ -108,3 +108,62 @@ export async function runMigrationCommand({
     return 1;
   }
 }
+
+async function runCli(): Promise<number> {
+  const { Pool } = await import("pg");
+  const pool = new Pool({ connectionString: process.env.DATABASE_URL });
+  try {
+    return await runMigrationCommand({
+      env: process.env,
+      connect: () => ({
+        async appliedMigrationIds() {
+          await pool.query(
+            "CREATE TABLE IF NOT EXISTS schema_migrations (id TEXT PRIMARY KEY, applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW())",
+          );
+          const result = await pool.query("SELECT id FROM schema_migrations ORDER BY id");
+          return result.rows.map((row) => String(row.id));
+        },
+        async transaction(work) {
+          const client = await pool.connect();
+          try {
+            await client.query("BEGIN");
+            const result = await work({
+              async execute(sql) {
+                await client.query(sql);
+              },
+              async recordApplied(id) {
+                await client.query(
+                  "INSERT INTO schema_migrations (id) VALUES ($1) ON CONFLICT (id) DO NOTHING",
+                  [id],
+                );
+              },
+            });
+            await client.query("COMMIT");
+            return result;
+          } catch (error) {
+            try {
+              await client.query("ROLLBACK");
+            } catch {
+              // Preserve the original migration error.
+            }
+            throw error;
+          } finally {
+            client.release();
+          }
+        },
+      }),
+    });
+  } finally {
+    await pool.end();
+  }
+}
+
+if (
+  typeof require !== "undefined" &&
+  typeof module !== "undefined" &&
+  require.main === module
+) {
+  void runCli().then((code) => {
+    process.exitCode = code;
+  });
+}

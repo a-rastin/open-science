@@ -59,15 +59,23 @@ describe("spec-07-ticket-06 single-VPS Compose topology", () => {
 
     expect(appNetworks.length).toBeGreaterThan(0);
     expect(dbNetworks.length).toBeGreaterThan(0);
-    for (const network of [...appNetworks, ...dbNetworks]) {
+    for (const network of dbNetworks) {
       expect(
         internalNetworks,
-        "app and db must only use internal networks, found " + network,
+        "db must only use internal networks, found " + network,
       ).toContain(network);
     }
     expect(
+      appNetworks.some((network) => internalNetworks.includes(network)),
+      "app must share an internal network with db",
+    ).toBe(true);
+    expect(
       caddyNetworks.some((network) => appNetworks.includes(network)),
       "caddy must share the internal network with app to reverse proxy it",
+    ).toBe(true);
+    expect(
+      appNetworks.some((network) => !internalNetworks.includes(network)),
+      "app must also have non-internal egress for Telegram Bot API calls",
     ).toBe(true);
   });
 

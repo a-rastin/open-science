@@ -50,6 +50,11 @@ export interface TelegramUpdate {
   telegramPaymentChargeId?: string;
   providerPaymentChargeId?: string;
   document?: RevisionDocument;
+  contact?: {
+    phoneNumber: string;
+    userId: string;
+  };
+  callbackQueryId?: string;
 }
 
 export interface OperationsGateway {
@@ -123,6 +128,9 @@ export interface OperationsDependencies {
   clock: { now(): Date };
   idSource: { next(): string };
   managerChatId?: string;
+  supportUsername?: string;
+  supportEmail?: string;
+  channelUrl?: string;
   logger?: Logger;
 }
 
@@ -401,8 +409,26 @@ export function createOperations({
   clock,
   idSource,
   managerChatId,
+  supportUsername,
+  supportEmail,
+  channelUrl,
   logger,
 }: OperationsDependencies) {
+  function supportReply(): string {
+    if (!supportUsername && !supportEmail && !channelUrl) return SUPPORT_TEXT;
+    const lines = ["پشتیبانی:"];
+    if (supportUsername) lines.push(`تلگرام: ${supportUsername}`);
+    if (supportEmail) lines.push(`ایمیل: ${supportEmail}`);
+    if (channelUrl) lines.push(`کانال: ${channelUrl}`);
+    return lines.join("\n");
+  }
+
+  async function accountInfoReply(chatId: string): Promise<string> {
+    const customer = await uow.run((scope) => scope.customers.requireByChat(chatId));
+    if (customer.phone === undefined) return ACCOUNT_INFO_TEXT;
+    return `اطلاعات کاربری:\nشمارهٔ موبایل تأییدشده: ${customer.phone}`;
+  }
+
   function send(chatId: string, text: string, replyMarkup?: ReplyMarkup) {
     return gateway.sendMessage({ chatId, text, replyMarkup });
   }
@@ -1280,6 +1306,17 @@ export function createOperations({
       return;
     }
 
+    if (text === "پشتیبانی") {
+      await uow.run((scope) => scope.customers.requireByChat(chatId));
+      await send(chatId, supportReply());
+      return;
+    }
+
+    if (text === "اطلاعات کاربری") {
+      await send(chatId, await accountInfoReply(chatId));
+      return;
+    }
+
     const conversation = await uow.run((scope) => scope.conversations.get(chatId));
     if (conversation?.step === "revision_intake") {
       if (!conversation.draftOrderId) {
@@ -1323,9 +1360,10 @@ export function createOperations({
       } else if (value === "orders") {
         await showOrders(chatId);
       } else if (value === "support") {
-        await send(chatId, SUPPORT_TEXT);
+        await uow.run((scope) => scope.customers.requireByChat(chatId));
+        await send(chatId, supportReply());
       } else {
-        await send(chatId, ACCOUNT_INFO_TEXT);
+        await send(chatId, await accountInfoReply(chatId));
       }
       return;
     }
