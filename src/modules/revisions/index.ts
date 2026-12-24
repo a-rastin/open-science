@@ -1,4 +1,9 @@
-import { DomainError, type Order } from "../ordering/index";
+import {
+  DomainError,
+  createPricing,
+  type Order,
+  type Pricing,
+} from "../ordering/index";
 
 export type RevisionStatus = "submitted" | "confirmed" | "fulfilled" | "withdrawn";
 export type RevisionChargeKind = "free" | "fee";
@@ -26,6 +31,8 @@ export interface RevisionRequest {
   docxFileSize: number | null;
   docxUpdatedAt: Date | null;
   feeRequired: boolean;
+  feeStars: number | null;
+  feeVersion: number | null;
   chargeKind: RevisionChargeKind | null;
   confirmedAt: Date | null;
   fulfilledAt: Date | null;
@@ -67,6 +74,7 @@ export interface RevisionsDependencies {
   repository: RevisionsRepository;
   orders: RevisionsOrders;
   deliverables: RevisionsDeliverables;
+  pricing?: Pricing;
   payments?: unknown;
   clock: { now(): Date };
   idSource: { next(): string };
@@ -156,9 +164,18 @@ export function createRevisions({
   repository,
   orders,
   deliverables,
+  pricing = createPricing(),
   clock,
   idSource,
 }: RevisionsDependencies): Revisions {
+  async function assessFee(now: Date): Promise<{ feeStars: number; feeVersion: number }> {
+    const current = await pricing.getCurrent();
+    if (!current) {
+      throw new DomainError("PRICING_UNAVAILABLE", "قیمت‌ها در دسترس نیستند.");
+    }
+    return { feeStars: current.revisionFee, feeVersion: current.version };
+  }
+
   async function requireDeliveredOrder(orderId: string): Promise<Order> {
     const order = await orders.get(orderId);
     if (!order) {
@@ -205,6 +222,9 @@ export function createRevisions({
 
       const now = clock.now();
       const feeRequired = await feeRequiredAt(orderId, now);
+      const fee = feeRequired
+        ? await assessFee(now)
+        : { feeStars: null, feeVersion: null };
       const request: RevisionRequest = {
         id: idSource.next(),
         orderId,
@@ -216,6 +236,8 @@ export function createRevisions({
         docxFileSize: normalized.docx?.fileSize ?? null,
         docxUpdatedAt: normalized.docx ? now : null,
         feeRequired,
+        feeStars: fee.feeStars,
+        feeVersion: fee.feeVersion,
         chargeKind: null,
         confirmedAt: null,
         fulfilledAt: null,
@@ -323,9 +345,12 @@ export function createRevisions({
       }
       if (existing.feeRequired) return existing;
       const now = clock.now();
+      const fee = await assessFee(now);
       const next: RevisionRequest = {
         ...existing,
         feeRequired: true,
+        feeStars: fee.feeStars,
+        feeVersion: fee.feeVersion,
         updatedAt: now,
       };
       const saved = await repository.updateIfStatus(next, "submitted");
@@ -373,10 +398,20 @@ export function createRevisions({
         throw new DomainError("REVISION_NOT_EDITABLE", REVISION_NOT_CONFIRMABLE_MESSAGE);
       }
       const now = clock.now();
+      const fee =
+        existing.feeRequired &&
+        Number.isInteger(existing.feeStars) &&
+        existing.feeStars! > 0 &&
+        Number.isInteger(existing.feeVersion) &&
+        existing.feeVersion! > 0
+          ? { feeStars: existing.feeStars!, feeVersion: existing.feeVersion! }
+          : await assessFee(now);
       const confirmed: RevisionRequest = {
         ...existing,
         status: "confirmed",
         feeRequired: true,
+        feeStars: fee.feeStars,
+        feeVersion: fee.feeVersion,
         chargeKind: "fee",
         confirmedAt: now,
         turnaroundDeadlineAt: new Date(now.getTime() + REVISION_TURNAROUND_MS),

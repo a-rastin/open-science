@@ -84,6 +84,8 @@ export interface OperationsGateway {
 export interface Conversation {
   step: string | null;
   draftOrderId: string | null;
+  offerId: string | null;
+  offerVersion: number | null;
 }
 
 export interface OperationsScope {
@@ -98,6 +100,8 @@ export interface OperationsScope {
       chatId: string;
       step: string | null;
       draftOrderId: string | null;
+      offerId?: string | null;
+      offerVersion?: number | null;
     }): Promise<void>;
     clear?(chatId: string): Promise<void>;
     clearByDraftOrderId?(orderId: string): Promise<void>;

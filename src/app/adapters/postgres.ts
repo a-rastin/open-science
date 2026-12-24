@@ -10,6 +10,8 @@ import {
   type Order,
   type OrderState,
   type OrdersRepository,
+  type PriceVersion,
+  type PricingRepository,
 } from "../../modules/ordering/index";
 import {
   createPayments,
@@ -54,7 +56,7 @@ import type {
 type Queryable = Pick<PoolClient, "query">;
 
 const ORDER_COLUMNS =
-  "id, customer_phone, service, state, declaration_accepted_at, university, degree, major, title, rush, total_stars, deposit_stars, final_payment_stars, accepted_at, deadline_at, ready_at, deadline_missed_at, cancelled_at, created_at, updated_at";
+  "id, customer_phone, service, state, declaration_accepted_at, university, degree, major, title, rush, quote_version, total_stars, deposit_stars, final_payment_stars, accepted_at, deadline_at, ready_at, deadline_missed_at, cancelled_at, created_at, updated_at";
 
 const INVOICE_COLUMNS =
   "id, order_id, revision_request_id, purpose, amount_stars, payload, telegram_invoice_link, created_at";
@@ -66,7 +68,10 @@ const DELIVERABLE_COLUMNS =
   "id, order_id, version, revision_request_id, file_name, telegram_chat_id, telegram_message_id, telegram_file_id, telegram_file_unique_id, file_size_bytes, uploaded_at, delivered_at";
 
 const REVISION_COLUMNS =
-  "id, order_id, status, content_text, docx_file_id, docx_file_unique_id, docx_file_name, docx_file_size, docx_updated_at, fee_required, charge_kind, confirmed_at, fulfilled_at, withdrawn_at, turnaround_deadline_at, deadline_missed_at, created_at, updated_at";
+  "id, order_id, status, content_text, docx_file_id, docx_file_unique_id, docx_file_name, docx_file_size, docx_updated_at, fee_required, fee_stars, fee_version, charge_kind, confirmed_at, fulfilled_at, withdrawn_at, turnaround_deadline_at, deadline_missed_at, created_at, updated_at";
+
+const PRICE_VERSION_COLUMNS =
+  "version, professional_base, clinical_base, rush_surcharge, revision_fee, published_at, manager_chat_id, form_id";
 
 const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -119,6 +124,10 @@ function mapOrder(row: any): Order {
     major: (row.major ?? null) as Major | null,
     title: row.title ?? null,
     rush: booleanOrNull(row.rush),
+    quoteVersion:
+      row.quote_version === null || row.quote_version === undefined
+        ? null
+        : integer(row.quote_version),
     totalStars: row.total_stars === null ? null : integer(row.total_stars),
     depositStars: row.deposit_stars === null ? null : integer(row.deposit_stars),
     finalPaymentStars:
@@ -195,6 +204,14 @@ function mapRevision(row: any): RevisionRequest {
         : integer(row.docx_file_size),
     docxUpdatedAt: dateOrNull(row.docx_updated_at),
     feeRequired: Boolean(row.fee_required),
+    feeStars:
+      row.fee_stars === null || row.fee_stars === undefined
+        ? null
+        : integer(row.fee_stars),
+    feeVersion:
+      row.fee_version === null || row.fee_version === undefined
+        ? null
+        : integer(row.fee_version),
     chargeKind: row.charge_kind ?? null,
     confirmedAt: dateOrNull(row.confirmed_at),
     fulfilledAt: dateOrNull(row.fulfilled_at),
@@ -218,6 +235,7 @@ function orderInsertValues(order: Order): unknown[] {
     order.major,
     order.title,
     order.rush,
+    order.quoteVersion ?? null,
     order.totalStars,
     order.depositStars,
     order.finalPaymentStars,
@@ -229,6 +247,47 @@ function orderInsertValues(order: Order): unknown[] {
     order.createdAt,
     order.updatedAt,
   ];
+}
+
+function mapPriceVersion(row: any): PriceVersion {
+  return {
+    version: integer(row.version),
+    professionalBase: integer(row.professional_base),
+    clinicalBase: integer(row.clinical_base),
+    rushSurcharge: integer(row.rush_surcharge),
+    revisionFee: integer(row.revision_fee),
+    publishedAt: dateRequired(row.published_at),
+    managerChatId:
+      row.manager_chat_id === null || row.manager_chat_id === undefined
+        ? null
+        : String(row.manager_chat_id),
+    formId:
+      row.form_id === null || row.form_id === undefined
+        ? null
+        : String(row.form_id),
+  };
+}
+
+export function createPricingRepository(db: Queryable): PricingRepository {
+  return {
+    async getCurrent() {
+      const result = await db.query(
+        `SELECT ${PRICE_VERSION_COLUMNS
+          .split(", ")
+          .map((column) => `v.${column}`)
+          .join(", ")} FROM price_versions v JOIN price_current c ON c.version = v.version WHERE c.singleton = TRUE LIMIT 1`,
+      );
+      return result.rows[0] ? mapPriceVersion(result.rows[0]) : null;
+    },
+    async getVersion(version) {
+      if (!Number.isInteger(version) || version <= 0) return null;
+      const result = await db.query(
+        `SELECT ${PRICE_VERSION_COLUMNS} FROM price_versions WHERE version=$1`,
+        [version],
+      );
+      return result.rows[0] ? mapPriceVersion(result.rows[0]) : null;
+    },
+  };
 }
 
 function mapActiveSlotError(error: unknown): never {
@@ -262,7 +321,7 @@ export function createOrdersRepository(db: Queryable): OrdersRepository {
     async insert(order) {
       try {
         await db.query(
-          `INSERT INTO orders (${ORDER_COLUMNS}) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)`,
+          `INSERT INTO orders (${ORDER_COLUMNS}) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21)`,
           orderInsertValues(order),
         );
       } catch (error) {
@@ -273,7 +332,7 @@ export function createOrdersRepository(db: Queryable): OrdersRepository {
     async update(order) {
       try {
         await db.query(
-          `UPDATE orders SET customer_phone=$2, service=$3, state=$4, declaration_accepted_at=$5, university=$6, degree=$7, major=$8, title=$9, rush=$10, total_stars=$11, deposit_stars=$12, final_payment_stars=$13, accepted_at=$14, deadline_at=$15, ready_at=$16, deadline_missed_at=$17, cancelled_at=$18, created_at=$19, updated_at=$20 WHERE id=$1`,
+          `UPDATE orders SET customer_phone=$2, service=$3, state=$4, declaration_accepted_at=$5, university=$6, degree=$7, major=$8, title=$9, rush=$10, quote_version=$11, total_stars=$12, deposit_stars=$13, final_payment_stars=$14, accepted_at=$15, deadline_at=$16, ready_at=$17, deadline_missed_at=$18, cancelled_at=$19, created_at=$20, updated_at=$21 WHERE id=$1`,
           orderInsertValues(order),
         );
       } catch (error) {
@@ -284,7 +343,7 @@ export function createOrdersRepository(db: Queryable): OrdersRepository {
     async updateIfState(order, expectedState) {
       try {
         const result = await db.query(
-          `UPDATE orders SET customer_phone=$2, service=$3, state=$4, declaration_accepted_at=$5, university=$6, degree=$7, major=$8, title=$9, rush=$10, total_stars=$11, deposit_stars=$12, final_payment_stars=$13, accepted_at=$14, deadline_at=$15, ready_at=$16, deadline_missed_at=$17, cancelled_at=$18, created_at=$19, updated_at=$20 WHERE id=$1 AND state=$21 RETURNING id`,
+          `UPDATE orders SET customer_phone=$2, service=$3, state=$4, declaration_accepted_at=$5, university=$6, degree=$7, major=$8, title=$9, rush=$10, quote_version=$11, total_stars=$12, deposit_stars=$13, final_payment_stars=$14, accepted_at=$15, deadline_at=$16, ready_at=$17, deadline_missed_at=$18, cancelled_at=$19, created_at=$20, updated_at=$21 WHERE id=$1 AND state=$22 RETURNING id`,
           [...orderInsertValues(order), expectedState],
         );
         return (result.rowCount ?? 0) > 0;
@@ -512,6 +571,8 @@ function revisionParams(request: RevisionRequest): unknown[] {
     request.docxFileSize,
     request.docxUpdatedAt,
     request.feeRequired,
+    request.feeStars,
+    request.feeVersion,
     request.chargeKind,
     request.confirmedAt,
     request.fulfilledAt,
@@ -532,12 +593,12 @@ function mapEntitlement(row: any): RevisionEntitlement {
 }
 
 export function createRevisionsRepository(db: Queryable): RevisionsRepository {
-  const updateSql = `UPDATE revision_requests SET order_id=$2, status=$3, content_text=$4, docx_file_id=$5, docx_file_unique_id=$6, docx_file_name=$7, docx_file_size=$8, docx_updated_at=$9, fee_required=$10, charge_kind=$11, confirmed_at=$12, fulfilled_at=$13, withdrawn_at=$14, turnaround_deadline_at=$15, deadline_missed_at=$16, created_at=$17, updated_at=$18`;
+  const updateSql = `UPDATE revision_requests SET order_id=$2, status=$3, content_text=$4, docx_file_id=$5, docx_file_unique_id=$6, docx_file_name=$7, docx_file_size=$8, docx_updated_at=$9, fee_required=$10, fee_stars=$11, fee_version=$12, charge_kind=$13, confirmed_at=$14, fulfilled_at=$15, withdrawn_at=$16, turnaround_deadline_at=$17, deadline_missed_at=$18, created_at=$19, updated_at=$20`;
   return {
     async insert(request) {
       try {
         await db.query(
-          `INSERT INTO revision_requests (${REVISION_COLUMNS}) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)`,
+          `INSERT INTO revision_requests (${REVISION_COLUMNS}) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)`,
           revisionParams(request),
         );
       } catch (error) {
@@ -556,7 +617,7 @@ export function createRevisionsRepository(db: Queryable): RevisionsRepository {
     async updateIfStatus(request, expectedStatus) {
       try {
         const result = await db.query(
-          `${updateSql} WHERE id=$1 AND status=$19 RETURNING id`,
+          `${updateSql} WHERE id=$1 AND status=$21 RETURNING id`,
           [...revisionParams(request), expectedStatus],
         );
         return (result.rowCount ?? 0) > 0;
@@ -777,6 +838,8 @@ export interface ConversationStore {
     chatId: string;
     step: string | null;
     draftOrderId: string | null;
+    offerId?: string | null;
+    offerVersion?: number | null;
   }): Promise<void>;
   clear(chatId: string): Promise<void>;
   clearByDraftOrderId(orderId: string): Promise<void>;
@@ -789,7 +852,7 @@ export function createConversationStore(
   return {
     async get(chatId) {
       const result = await db.query(
-        "SELECT step, draft_order_id FROM bot_conversations WHERE chat_id=$1 LIMIT 1",
+        "SELECT step, draft_order_id, offer_id, offer_version FROM bot_conversations WHERE chat_id=$1 LIMIT 1",
         [chatId],
       );
       const row = result.rows[0];
@@ -797,13 +860,30 @@ export function createConversationStore(
       return {
         step: row.step ?? null,
         draftOrderId: row.draft_order_id ? String(row.draft_order_id) : null,
+        offerId: row.offer_id ? String(row.offer_id) : null,
+        offerVersion:
+          row.offer_version === null || row.offer_version === undefined
+            ? null
+            : integer(row.offer_version),
       };
     },
 
-    async save({ chatId, step, draftOrderId }) {
+    async save({ chatId, step, draftOrderId, offerId = null, offerVersion = null }) {
+      if ((offerId === null) !== (offerVersion === null)) {
+        throw new DomainError(
+          "INVALID_INPUT",
+          "شناسه و نسخهٔ پیشنهاد باید با هم ثبت شوند.",
+        );
+      }
+      if (offerId !== null && draftOrderId === null) {
+        throw new DomainError(
+          "INVALID_INPUT",
+          "پیشنهاد باید به یک پیش‌نویس متصل باشد.",
+        );
+      }
       await db.query(
-        "INSERT INTO bot_conversations (chat_id, step, draft_order_id, updated_at) VALUES ($1,$2,$3,$4) ON CONFLICT (chat_id) DO UPDATE SET step=EXCLUDED.step, draft_order_id=EXCLUDED.draft_order_id, updated_at=EXCLUDED.updated_at",
-        [chatId, step, draftOrderId, clock.now()],
+        "INSERT INTO bot_conversations (chat_id, step, draft_order_id, offer_id, offer_version, updated_at) VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT (chat_id) DO UPDATE SET step=EXCLUDED.step, draft_order_id=EXCLUDED.draft_order_id, offer_id=EXCLUDED.offer_id, offer_version=EXCLUDED.offer_version, updated_at=EXCLUDED.updated_at",
+        [chatId, step, draftOrderId, offerId, offerVersion, clock.now()],
       );
     },
 
@@ -1059,12 +1139,18 @@ export function createPostgresEnvironment({
   deliveryChatId,
 }: WiringDependencies): PostgresEnvironment {
   const als = new AsyncLocalStorage<PoolClient>();
-  const pricing = createPricing();
+
+  function createPricingFor(db: Queryable) {
+    return createPricing({
+      repository: createPricingRepository(db),
+      clock,
+    });
+  }
 
   function createOrdersModule(db: Queryable) {
     return createOrders({
       repository: createOrdersRepository(db),
-      pricing,
+      pricing: createPricingFor(db),
       clock,
       idSource,
     });
@@ -1091,13 +1177,20 @@ export function createPostgresEnvironment({
   function buildScope(db: Queryable): OperationsScope {
     const customers = createCustomerRegistry(db);
     const conversations = createConversationStore(db, clock);
-    const orders = createOrdersModule(db);
+    const pricing = createPricingFor(db);
+    const orders = createOrders({
+      repository: createOrdersRepository(db),
+      pricing,
+      clock,
+      idSource,
+    });
     const payments = createPaymentsModule(db);
     const deliverables = createDeliverablesModule(db);
     const revisions = createRevisions({
       repository: createRevisionsRepository(db),
       orders,
       deliverables,
+      pricing,
       clock,
       idSource,
     });
@@ -1164,12 +1257,19 @@ export function createPostgresEnvironment({
     createPaymentsModule,
     createDeliverablesModule,
     createRevisionsModule(db) {
-      const orders = createOrdersModule(db);
+      const pricing = createPricingFor(db);
+      const orders = createOrders({
+        repository: createOrdersRepository(db),
+        pricing,
+        clock,
+        idSource,
+      });
       const deliverables = createDeliverablesModule(db);
       return createRevisions({
         repository: createRevisionsRepository(db),
         orders,
         deliverables,
+        pricing,
         clock,
         idSource,
       });

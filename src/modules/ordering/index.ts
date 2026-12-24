@@ -73,6 +73,7 @@ export interface Order {
   major: Major | null;
   title: string | null;
   rush: boolean | null;
+  quoteVersion: number | null;
   totalStars: number | null;
   depositStars: number | null;
   finalPaymentStars: number | null;
@@ -152,26 +153,114 @@ export interface OrdersRepository {
   findActiveByCustomer(customerPhone: string): Promise<Order | null>;
 }
 
-export interface Pricing {
-  quote(input: { degree: Degree; rush: boolean }): Quote;
+export interface PriceVersion {
+  version: number;
+  professionalBase: number;
+  clinicalBase: number;
+  rushSurcharge: number;
+  revisionFee: number;
+  publishedAt: Date;
+  managerChatId: string | null;
+  formId: string | null;
 }
 
-const BASE_STARS: Record<Degree, number> = {
-  professional_doctorate: 800,
-  clinical_specialty_doctorate: 1000,
+export interface PricingRepository {
+  getCurrent(): Promise<PriceVersion | null>;
+  getVersion(version: number): Promise<PriceVersion | null>;
+}
+
+export interface VersionedQuote extends Quote {
+  version: number;
+}
+
+export interface Pricing {
+  quote(input: { degree: Degree; rush: boolean }): Quote | Promise<Quote>;
+  quoteVersion(input: {
+    degree: Degree;
+    rush: boolean;
+  }): VersionedQuote | Promise<VersionedQuote>;
+  getCurrent(): Promise<PriceVersion | null>;
+  getVersion(version: number): Promise<PriceVersion | null>;
+}
+
+const VERSION_ONE: PriceVersion = {
+  version: 1,
+  professionalBase: 800,
+  clinicalBase: 1000,
+  rushSurcharge: 150,
+  revisionFee: 100,
+  publishedAt: new Date("2026-01-15T10:00:00.000Z"),
+  managerChatId: null,
+  formId: null,
 };
 
-const RUSH_SURCHARGE_STARS = 150;
+function quoteFromVersion(
+  version: PriceVersion,
+  { degree, rush }: { degree: Degree; rush: boolean },
+): Quote {
+  const base =
+    degree === "professional_doctorate"
+      ? version.professionalBase
+      : degree === "clinical_specialty_doctorate"
+        ? version.clinicalBase
+        : null;
+  if (base === null) {
+    throw new DomainError("INVALID_INPUT", "مقطع تحصیلی معتبر نیست.");
+  }
+  const totalStars = base + (rush ? version.rushSurcharge : 0);
+  const half = totalStars / 2;
+  return { totalStars, depositStars: half, finalPaymentStars: half };
+}
 
-export function createPricing(): Pricing {
+export interface PricingOptions {
+  repository: PricingRepository;
+  clock?: { now(): Date };
+}
+
+export function createPricing(options?: PricingOptions): Pricing {
+  if (!options) {
+    return {
+      quote(input) {
+        return quoteFromVersion(VERSION_ONE, input);
+      },
+      quoteVersion(input) {
+        return { version: 1, ...quoteFromVersion(VERSION_ONE, input) };
+      },
+      async getCurrent() {
+        return structuredClone(VERSION_ONE);
+      },
+      async getVersion(version) {
+        return version === 1 ? structuredClone(VERSION_ONE) : null;
+      },
+    };
+  }
+
+  const { repository } = options;
+  async function currentVersion(): Promise<PriceVersion> {
+    const current = await repository.getCurrent();
+    if (!current) {
+      throw new DomainError("PRICING_UNAVAILABLE", "قیمت‌ها در دسترس نیستند.");
+    }
+    return current;
+  }
+  async function quoteVersion(input: {
+    degree: Degree;
+    rush: boolean;
+  }): Promise<VersionedQuote> {
+    const current = await currentVersion();
+    return { version: current.version, ...quoteFromVersion(current, input) };
+  }
   return {
-    quote({ degree, rush }) {
-      if (!Object.hasOwn(BASE_STARS, degree)) {
-        throw new DomainError("INVALID_INPUT", "مقطع تحصیلی معتبر نیست.");
-      }
-      const totalStars = BASE_STARS[degree] + (rush ? RUSH_SURCHARGE_STARS : 0);
-      const half = totalStars / 2;
-      return { totalStars, depositStars: half, finalPaymentStars: half };
+    async quote(input) {
+      const { version: _version, ...quote } = await quoteVersion(input);
+      return quote;
+    },
+    quoteVersion,
+    getCurrent() {
+      return repository.getCurrent();
+    },
+    getVersion(version) {
+      return repository.getVersion(version);
     },
   };
 }
@@ -198,6 +287,7 @@ export function createOrders({ repository, pricing, clock, idSource }: OrdersDep
         major: null,
         title: null,
         rush: null,
+        quoteVersion: null,
         totalStars: null,
         depositStars: null,
         finalPaymentStars: null,
@@ -229,7 +319,8 @@ export function createOrders({ repository, pricing, clock, idSource }: OrdersDep
       validateDraft(next);
 
       if (isComplete(next)) {
-        const quote = pricing.quote({ degree: next.degree, rush: next.rush });
+        const quote = await pricing.quoteVersion({ degree: next.degree, rush: next.rush });
+        next.quoteVersion = quote.version;
         next.totalStars = quote.totalStars;
         next.depositStars = quote.depositStars;
         next.finalPaymentStars = quote.finalPaymentStars;
@@ -275,6 +366,7 @@ export function createOrders({ repository, pricing, clock, idSource }: OrdersDep
         existing.major !== null &&
         existing.title !== null &&
         typeof existing.rush === "boolean" &&
+        existing.quoteVersion !== null &&
         existing.totalStars !== null &&
         existing.depositStars !== null &&
         existing.finalPaymentStars !== null;
