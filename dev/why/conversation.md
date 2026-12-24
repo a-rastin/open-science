@@ -163,3 +163,96 @@ offer version, and Draft state to reject stale presses. Rejected because an olde
 after a replacement offer was stored would match the new conversation state and bind the new offer
 instead of being ignored.
 
+## فروشگاه offers an existing Draft before checking the full pause
+
+**Id:** 2cacf793-3d4e-4d21-b8b9-e53144505e65
+**Type:** decision
+**Status:** active
+**Evidence:** inferred
+**Source:** dev/specs/spec-09.md user stories 6 and 7 and Implementation Decisions ("Shop & Order Conversation and Orders"); dev/tickets/spec-09/ticket-04.md; `src/app/operations/index.ts` (`sendShop`, `orderDetailText`, `orderActionsKeyboard`); tests/tdd/spec-09-ticket-04-test-01.ts, tests/tdd/spec-09-ticket-04-test-04.ts; commit e5f0fc4
+**Revisit when:** reopening the shop stops offering resumption before the pause guard, or Drafts can expire while paused
+
+`Operations.sendShop` verifies the chat's phone in one UnitOfWork, reads the customer's active
+Order, and if its state is `draft` replies with the Order detail and its action keyboard
+(including `ادامهٔ سفارش`) without consulting the pause status or sending the declaration. Only
+when no active Draft exists does it call `Orders.isIntakePaused()`: all five Degrees paused sends
+`ثبت سفارش جدید موقتاً متوقف است.` with no declaration or button, otherwise it sends the shop
+declaration. A missing pricing pointer maps to the unavailable message.
+
+**Reason:** a full pause stops new Orders, not work already accepted into a Draft. The existing
+Order holds the University, selected Degree, and any frozen quote, so offering it first lets a
+Customer resume at the first missing answer (or at the frozen split for a quoted Draft) across
+restarts and pauses without re-declaring or losing answers. Testing the active Draft before the
+pause keeps the pause guard from hiding or stranding existing work, and reading both inside one
+scope avoids basing the reply on a half-updated view. The pause notice is withheld when a Draft
+exists because new-order intake is not what the Customer is being offered.
+
+**Rejected alternative:** check the pause status first and show the paused notice even when the
+Customer has a Draft, or send the declaration and rely on the later acceptance guard to reject it.
+Rejected because the first hides resumable work and conflicts with "pause never expires a Draft",
+while the second shows an acceptance path that cannot succeed and never surfaces the saved Draft.
+
+## Duplicate declaration acceptance reuses only the Draft its conversation references under a lock
+
+**Id:** d17e385c-35bc-4fdd-953b-a576a76d9730
+**Type:** decision
+**Status:** active
+**Evidence:** inferred
+**Source:** dev/specs/spec-09.md Implementation Decisions ("Shop & Order Conversation and Orders"); dev/tickets/spec-09/ticket-04.md; `src/app/operations/index.ts` (`acceptDeclaration`, `OperationsScope.conversations.lock?`); `src/modules/ordering/index.ts` (`Orders.createDraft`, `Orders.findActiveForCustomer`); tests/tdd/spec-09-ticket-04-test-02.ts, tests/tdd/spec-09-ticket-04-test-03.ts; commit e5f0fc4
+**Revisit when:** declaration callbacks gain an explicit idempotency key, the conversation lock becomes required on every adapter, or a confirmed active Order can be shared across chats
+
+`acceptDeclaration` runs in one UnitOfWork: it verifies the chat's phone, locks the conversation via
+`conversations.lock` when present (otherwise reads it with `get`), and re-reads the customer's
+active Order. If the active Order is a Draft and `conversation.draftOrderId` equals that Order's
+id, it returns the existing Draft and expanded-pricing flag and prompts University again instead of
+throwing. Any other active Order—non-Draft, or a Draft the conversation does not reference—throws
+`ORDER_ACTIVE_EXISTS`. With no active Order it creates the Draft through `Orders.createDraft`
+(rechecking the pause status), saves the `university` step with the new `draftOrderId`, and only
+then sends the prompt.
+
+**Reason:** a double tap or retried `تایید` after a lost response must yield one Draft, one
+acceptance timestamp, and still continue to the University prompt rather than showing an
+active-order error. Requiring the stored conversation reference to match distinguishes that retry
+from a fresh chat or stale prompt trying to adopt another active Draft, while a non-Draft active
+Order still fails closed to preserve the single active Order slot. Locking the acting conversation
+first serializes duplicate confirmations from the same chat and means availability and the active
+slot are checked after any pause or competing callback already in flight; the lock remains optional
+so earlier conversation fakes that implement only `get`/`save` keep working, matching the existing
+optional-seam pattern. Creating the Draft and saving the conversation step in the same scope keeps
+a failure from leaving an orphan Draft or a prompt with no stored reference.
+
+**Rejected alternative:** treat any active Draft for the phone as an idempotent retry, always
+reject a second `تایید` with `ORDER_ACTIVE_EXISTS`, or check the active slot before acquiring the
+conversation lock. The first would let another chat or a stale prompt hijack a Draft it never
+referenced; the second turns a common retry into an error and drops the University prompt; the
+third leaves duplicate confirmations racing between the slot check and insert.
+
+## Five-Degree intake prompt copy is selected from the current price shape
+
+**Id:** e475407b-956a-437a-accb-cf37c189336a
+**Type:** decision
+**Type:** workaround
+**Status:** active
+**Evidence:** inferred
+**Source:** dev/specs/spec-09.md Implementation Decisions ("Shop & Order Conversation and Orders"); dev/specs/spec-02.md Implementation Decisions ("Bot conversation contract"); dev/tickets/spec-09/ticket-04.md; `src/app/operations/index.ts` (`UNIVERSITY_PROMPT`, `UNIVERSITY_PROMPT_FIVE_DEGREES`, `DEGREE_PROMPT`, `DEGREE_PROMPT_FIVE_DEGREES`, `expandedPricing`, `universityPromptText`, `degreePromptText`, `acceptDeclaration`); `src/modules/ordering/index.ts` (`Orders.usesExpandedPricing`); tests/tdd/spec-02-ticket-01-test-03.ts, tests/tdd/spec-09-ticket-04-test-03.ts; commit e5f0fc4
+**Revisit when:** earlier two-Degree harnesses stop asserting the original prompt copy, or the static version-1 Pricing fallback is removed
+
+University and Degree prompts use the spec-09 wording (`نام دانشگاه محل تحصیل خود را وارد کنید`,
+`مقطع تحصیلی خود را انتخاب کنید`) only when `Orders.usesExpandedPricing()` sees a current price
+version whose `subspecialtyBase` is present; legacy two-Degree pricing and unconfigured
+`createPricing()` keep `نام دانشگاه محل تحصیل خود را بنویسید.` and
+`لطفا مقطع تحصیلی خود را انتخاب کنید.`. The choice is re-read when re-prompting after invalid
+input, not stored on the conversation.
+
+**Reason:** spec-09 changes the prompt copy for the five-Degree flow, while spec-02 tests and
+earlier in-memory harnesses still compose Pricing without a repository and assert the original
+wording. Selecting copy from the current price shape keeps those characterization tests green
+without editing earlier ticket tests and matches the compatibility rule already used for optional
+expanded price fields. Re-reading the shape on retries reflects the current publication instead of
+a stale conversation field; prompt copy is not persisted because it is presentation determined by
+Pricing.
+
+**Rejected alternative:** replace both prompts unconditionally with the new wording, or change
+every earlier test and harness to an expanded price repository. Rejected because it edits earlier
+tickets' seams for a later ticket's copy change and breaks the legacy `createPricing()` path that
+earlier suites document.

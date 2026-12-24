@@ -564,4 +564,39 @@ with a duplicate-version error instead of returning the saved version; rejecting
 request violates the requirement that concurrent identical submissions succeed with one
 publication.
 
+## Intake pause is derived from the current expanded price version under a pointer share lock
 
+**Id:** 1d01aa30-0672-4b97-af58-59ac7627b560
+**Type:** decision
+**Status:** active
+**Evidence:** inferred
+**Source:** dev/specs/spec-09.md user stories 4, 6, 7, and 12 and Implementation Decisions ("Pricing and Manager Dashboard", "Shop & Order Conversation and Orders"); dev/tickets/spec-09/ticket-04.md; dev/system-design.md §6.1, §6.3, and §11.3; `src/modules/ordering/index.ts` (`Pricing.getIntakeStatus`, `currentVersionShared`, `Orders.isIntakePaused`, `Orders.usesExpandedPricing`, `Orders.createDraft`); `src/app/operations/index.ts` (`sendShop`, `acceptDeclaration`); tests/tdd/spec-09-ticket-04-test-01.ts, tests/tdd/spec-09-ticket-04-test-02.ts; commit e5f0fc4
+**Revisit when:** intake pause becomes independent of the five price switches, missing pricing is allowed to mean paused, or publication stops taking the pointer FOR UPDATE
+
+`Pricing.getIntakeStatus` reads the current pointer through `currentVersionShared()`, which takes
+`lockCurrentForShare` when the repository supplies it and then reads that pointer's version row in
+a following statement. It reports `expanded = subspecialtyBase !== undefined` and
+`paused = expanded && all five *Enabled flags are exactly false`. A missing pointer or missing
+version row throws `PRICING_UNAVAILABLE`; legacy unexpanded rows are never paused; unconfigured
+static Pricing returns `{ paused: false, expanded: false }`. `Orders.createDraft` calls this
+status before inserting and throws `SHOP_PAUSED`, so no caller can create a Draft or reserve an
+active Order slot while intake is paused, while `Orders.isIntakePaused` lets the shop decide
+whether to show the declaration.
+
+**Reason:** pause is published atomically with the five availability switches in one price version,
+so deriving it from that same row keeps pause consistent with the prices and switches and avoids a
+second mutable flag. Taking the pointer `FOR SHARE` through the version-row read makes the
+decision fall wholly before or after a publishing transaction's `FOR UPDATE` lock, so a pause
+committed while a request waits is observed instead of racing a stale read. Requiring an expanded
+shape with every switch explicitly false distinguishes paused Degrees from historical two-Degree
+rows where the switches are absent, and failing closed on missing pricing follows spec-08's rule
+that absent pricing is `PRICING_UNAVAILABLE` rather than a pause or a default rate. Keeping the
+guard in `Orders.createDraft` covers every entry point into intake, not only the bot's
+declaration callback.
+
+**Rejected alternative:** keep a separate shop-pause setting outside the price version, treat a
+missing pointer or unexpanded legacy price list as paused, or check pause only in Operations before
+calling `Orders.createDraft`. A separate flag could disagree with the published switches and split
+the atomic publication; treating absence as pause would report an outage as an intentional closure
+and block legacy two-Degree intake; checking only in Operations leaves other callers able to create
+Drafts while paused.
