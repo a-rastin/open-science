@@ -1017,6 +1017,7 @@ export interface ConversationStore {
     draftOrderId: string | null;
     offerId?: string | null;
     offerVersion?: number | null;
+    offerDegree?: Degree | null;
   }): Promise<void>;
   clear(chatId: string): Promise<void>;
   clearByDraftOrderId(orderId: string): Promise<void>;
@@ -1035,25 +1036,33 @@ export function createConversationStore(
         row.offer_version === null || row.offer_version === undefined
           ? null
           : integer(row.offer_version),
+      offerDegree: row.offer_degree ? (String(row.offer_degree) as Degree) : null,
     };
   }
   return {
     async get(chatId) {
       const result = await db.query(
-        "SELECT step, draft_order_id, offer_id, offer_version FROM bot_conversations WHERE chat_id=$1 LIMIT 1",
+        "SELECT step, draft_order_id, offer_id, offer_version, offer_degree FROM bot_conversations WHERE chat_id=$1 LIMIT 1",
         [chatId],
       );
       return result.rows[0] ? mapConversation(result.rows[0]) : null;
     },
     async lock(chatId) {
       const result = await db.query(
-        "SELECT step, draft_order_id, offer_id, offer_version FROM bot_conversations WHERE chat_id=$1 FOR UPDATE",
+        "SELECT step, draft_order_id, offer_id, offer_version, offer_degree FROM bot_conversations WHERE chat_id=$1 FOR UPDATE",
         [chatId],
       );
       return result.rows[0] ? mapConversation(result.rows[0]) : null;
     },
 
-    async save({ chatId, step, draftOrderId, offerId = null, offerVersion = null }) {
+    async save({
+      chatId,
+      step,
+      draftOrderId,
+      offerId = null,
+      offerVersion = null,
+      offerDegree = null,
+    }) {
       if ((offerId === null) !== (offerVersion === null)) {
         throw new DomainError(
           "INVALID_INPUT",
@@ -1067,8 +1076,8 @@ export function createConversationStore(
         );
       }
       await db.query(
-        "INSERT INTO bot_conversations (chat_id, step, draft_order_id, offer_id, offer_version, updated_at) VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT (chat_id) DO UPDATE SET step=EXCLUDED.step, draft_order_id=EXCLUDED.draft_order_id, offer_id=EXCLUDED.offer_id, offer_version=EXCLUDED.offer_version, updated_at=EXCLUDED.updated_at",
-        [chatId, step, draftOrderId, offerId, offerVersion, clock.now()],
+        "INSERT INTO bot_conversations (chat_id, step, draft_order_id, offer_id, offer_version, offer_degree, updated_at) VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT (chat_id) DO UPDATE SET step=EXCLUDED.step, draft_order_id=EXCLUDED.draft_order_id, offer_id=EXCLUDED.offer_id, offer_version=EXCLUDED.offer_version, offer_degree=EXCLUDED.offer_degree, updated_at=EXCLUDED.updated_at",
+        [chatId, step, draftOrderId, offerId, offerVersion, offerDegree, clock.now()],
       );
     },
 

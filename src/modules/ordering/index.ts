@@ -148,7 +148,12 @@ export interface Orders {
   lock?(orderId: string): Promise<Order | null>;
   updateDraft(orderId: string, patch: DraftPatch): Promise<Order>;
   offerOptions(orderId: string): Promise<PriceOptions>;
-  choose(orderId: string, shownVersion: number, rush: boolean): Promise<PricingChoice<Order>>;
+  choose(
+    orderId: string,
+    shownVersion: number,
+    rush: boolean,
+    expectedDegree?: Degree,
+  ): Promise<PricingChoice<Order>>;
   updateTitle(orderId: string, title: string): Promise<Order>;
   recordDepositSettled(orderId: string): Promise<Order>;
   accept(orderId: string): Promise<Order>;
@@ -1026,7 +1031,7 @@ export function createOrders({ repository, pricing, clock, idSource }: OrdersDep
       return pricing.options(existing.degree!);
     },
 
-    async choose(orderId, shownVersion, rush) {
+    async choose(orderId, shownVersion, rush, expectedDegree) {
       return withOrderChoiceLock(orderId, async () => {
         const existing =
           typeof repository.lockById === "function"
@@ -1036,6 +1041,12 @@ export function createOrders({ repository, pricing, clock, idSource }: OrdersDep
           throw new DomainError("ORDER_NOT_FOUND", "سفارش یافت نشد.");
         }
         assertCompleteUnquotedDraft(existing);
+        if (expectedDegree !== undefined && existing.degree !== expectedDegree) {
+          throw new DomainError(
+            "STALE_OFFER",
+            "این عملیات در وضعیت فعلی سفارش مجاز نیست.",
+          );
+        }
         const decision = await pricing.bind(
           existing.degree!,
           shownVersion,

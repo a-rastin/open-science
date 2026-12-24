@@ -94,6 +94,7 @@ export interface Conversation {
   draftOrderId: string | null;
   offerId: string | null;
   offerVersion: number | null;
+  offerDegree?: Degree | null;
 }
 
 export interface OperationsScope {
@@ -111,6 +112,7 @@ export interface OperationsScope {
       draftOrderId: string | null;
       offerId?: string | null;
       offerVersion?: number | null;
+      offerDegree?: Degree | null;
     }): Promise<void>;
     clear?(chatId: string): Promise<void>;
     clearByDraftOrderId?(orderId: string): Promise<void>;
@@ -583,6 +585,7 @@ export function createOperations({
     try {
       committed = await uow.run(async (scope) => {
         const options = await scope.orders.offerOptions(draftOrderId);
+        const order = await scope.orders.get(draftOrderId);
         const offerId = idSource.next();
         await scope.conversations.save({
           chatId,
@@ -590,6 +593,7 @@ export function createOperations({
           draftOrderId,
           offerId,
           offerVersion: options.version,
+          offerDegree: order?.degree ?? null,
         });
         return { offerId, options };
       });
@@ -1226,6 +1230,12 @@ export function createOperations({
           return { kind: "stale" as const };
         }
         if (
+          conversation.offerDegree != null &&
+          conversation.offerDegree !== order.degree
+        ) {
+          return { kind: "stale" as const };
+        }
+        if (
           order.state !== "draft" ||
           order.university === null ||
           order.degree === null ||
@@ -1243,6 +1253,7 @@ export function createOperations({
           order.id,
           conversation.offerVersion,
           parsed.rush,
+          conversation.offerDegree ?? undefined,
         );
         if (decision.kind === "changed") {
           const offerId = idSource.next();
@@ -1252,6 +1263,7 @@ export function createOperations({
             draftOrderId: order.id,
             offerId,
             offerVersion: decision.options.version,
+            offerDegree: order.degree,
           });
           return {
             kind: "changed" as const,
@@ -1285,7 +1297,8 @@ export function createOperations({
       }
       if (
         isDomainError(error, "INVALID_STATE_TRANSITION") ||
-        isDomainError(error, "ORDER_INCOMPLETE")
+        isDomainError(error, "ORDER_INCOMPLETE") ||
+        isDomainError(error, "STALE_OFFER")
       ) {
         await send(chatId, STALE_CALLBACK_MESSAGE);
         return;
