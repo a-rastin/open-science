@@ -10,14 +10,16 @@ name: payments.md
 **Type:** decision
 **Status:** active
 **Evidence:** inferred
-**Source:** dev/specs/spec-02.md Implementation Decisions ("Invoices"); dev/specs/spec-04.md Implementation Decisions ("Final Payment invoice and pre-checkout"); dev/system-design.md §4.3; `src/modules/payments/index.ts` (`ensureInvoice`, `invoicePayload`, `INVOICE_CURRENCY`); `src/app/operations/index.ts` (`ensureDepositInvoice`, `ensureFinalPaymentInvoice`); tests/tdd/spec-02-ticket-02-test-01.ts, tests/tdd/spec-04-ticket-02-test-01.ts
+**Source:** dev/specs/spec-02.md Implementation Decisions ("Invoices"); dev/specs/spec-04.md Implementation Decisions ("Final Payment invoice and pre-checkout"); dev/specs/spec-08.md Implementation Decisions ("Invoicing and recovery"); dev/system-design.md §4.3; `src/modules/payments/index.ts` (`ensureInvoice`, `invoicePayload`, `INVOICE_CURRENCY`); `src/app/operations/index.ts` (`runInvoiceEnsure`); tests/tdd/spec-02-ticket-02-test-01.ts, tests/tdd/spec-04-ticket-02-test-01.ts, tests/tdd/spec-08-ticket-06-test-01.ts; commit 8b4a9ed
 **Revisit when:** the Telegram Gateway can create an invoice without a link, or invoices are reconciled from Telegram
 
-A Deposit or Final Payment invoice is created with a generated id and payload
+A Deposit, Final Payment, or Revision Fee invoice is created with a generated id and payload
 `os:invoice:<invoiceId>`, then `createInvoiceLink` is called for the Order's frozen Deposit or
 Final Payment amount in `XTR`. Only after Telegram returns a link is the invoice inserted in
-Payments; if the gateway call fails, no invoice exists. The shared `ensureInvoice` helper in
-Payments owns this lookup, link, and insert sequence for both purposes.
+Payments; if the gateway call fails, no invoice exists. The shared `ensureInvoice` helper owns
+this lookup, link, and insert sequence for the synchronous Deposit and Revision Fee paths, and
+`Operations.runInvoiceEnsure` repeats the same order for durable `invoice.ensure` work
+(including Final Payment since spec-08).
 
 **Reason:** the Telegram link is obtained from an external service that can fail. Recording first
 would leave an invoice row with a missing or placeholder link and require a recovery state or
@@ -34,13 +36,14 @@ could pay.
 **Type:** decision
 **Status:** active
 **Evidence:** inferred
-**Source:** dev/specs/spec-02.md user story 20 and Implementation Decisions ("Invoices"); dev/specs/spec-04.md user stories 14–16 and Implementation Decisions ("First readiness", "Final Payment invoice and pre-checkout"); dev/system-design.md §4.3; `src/modules/payments/index.ts` (`ensureInvoice`); `src/app/operations/index.ts` (`ensureDepositInvoice`, `ensureFinalPaymentInvoice`, `uploadDeliverable`, `resendFinalPayment`); tests/tdd/spec-02-ticket-02-test-01.ts, tests/tdd/spec-04-ticket-02-test-01.ts, tests/tdd/spec-04-ticket-02-test-04.ts
+**Source:** dev/specs/spec-02.md user story 20 and Implementation Decisions ("Invoices"); dev/specs/spec-04.md user stories 14–16 and Implementation Decisions ("First readiness", "Final Payment invoice and pre-checkout"); dev/specs/spec-08.md Implementation Decisions ("Invoicing and recovery"); dev/system-design.md §4.3; `src/modules/payments/index.ts` (`ensureInvoice`, `createInvoiceIfAbsent`); `src/app/operations/index.ts` (`uploadDeliverable`, `resendFinalPayment`, `runInvoiceEnsure`); tests/tdd/spec-02-ticket-02-test-01.ts, tests/tdd/spec-04-ticket-02-test-01.ts, tests/tdd/spec-04-ticket-02-test-04.ts, tests/tdd/spec-08-ticket-06-test-02.ts, tests/tdd/spec-08-ticket-06-test-03.ts; commit 8b4a9ed
 **Revisit when:** invoices can be reissued or invalidated, or multiple invoice purposes per Order are added
 
 A Deposit or Final Payment request first looks up the existing invoice for
 `{ orderId, purpose }` and reuses its link; `createInvoiceLink` is called only when none exists.
-The Final Payment ensure runs inside the upload transaction and also on the `پرداخت تسویه`
-action, so repeated requests and repeated ready triggers share one invoice for
+The Final Payment ensure runs as the durable `invoice.ensure` job committed with first
+readiness and attempted after commit, and again through `resendFinalPayment` on the
+`پرداخت تسویه` action, so repeated requests, retries, and ready triggers share one invoice for
 `{ orderId, purpose: "final_payment" }`. The invoice payload is unique, so a duplicate cannot
 create a second payable link for the same purpose.
 
@@ -446,26 +449,28 @@ PostgreSQL conflict read is defensive; no spec or test records a scenario where 
 misses while a payload-conflict winner exists.
 
 
-## Deposit recovery rechecks eligibility on stored payment-message jobs and suppresses obsolete sends
+## Invoice recovery rechecks eligibility on stored payment-message jobs and suppresses obsolete sends
 
 **Id:** 6cd6ffd6-ce76-4f92-9d03-0ae01e552be7
 **Type:** decision
 **Status:** active
 **Evidence:** inferred
-**Source:** dev/specs/spec-08.md Implementation Decisions ("Invoicing and recovery"); dev/tickets/spec-08/ticket-04.md; `src/app/operations/index.ts` (`DepositInvoiceEnsurePayload`, `buildDepositInvoiceEnsurePayload`, `runInvoiceEnsure`, `attemptInvoiceEnsure`, `handleJob`, `depositInvoiceTargetEligible`); tests/tdd/spec-08-ticket-04-test-02.ts, tests/tdd/spec-08-ticket-04-test-04.ts; commit 3ff40cf
+**Source:** dev/specs/spec-08.md Implementation Decisions ("Invoicing and recovery"); dev/tickets/spec-08/ticket-04.md, dev/tickets/spec-08/ticket-06.md; `src/app/operations/index.ts` (`InvoiceEnsurePayload`, `buildDepositInvoiceEnsurePayload`, `buildFinalPaymentInvoiceEnsurePayload`, `runInvoiceEnsure`, `attemptInvoiceEnsure`, `handleJob`, `invoiceTargetEligible`); tests/tdd/spec-08-ticket-04-test-02.ts, tests/tdd/spec-08-ticket-04-test-04.ts, tests/tdd/spec-08-ticket-06-test-02.ts; commits 3ff40cf and 8b4a9ed
 **Revisit when:** another payment purpose uses invoice.ensure, the scheduler can cancel or inspect enqueued jobs, or message eligibility needs more than order state and an applied Payment
 
-`invoice.ensure` carries `orderId`, `purpose`, `invoiceId`, `chatId`, and `messageKey`. Its
-payload's invoice UUID is used for `os:invoice:<invoiceId>` on every attempt, and
-`runInvoiceEnsure` re-reads eligibility (a complete Draft with no applied Deposit Payment) and
-the frozen `depositStars` through Orders before and after the gateway call. A winning or existing
-invoice produces a `telegram.send_message` job whose payload is the outgoing message plus
+`invoice.ensure` carries `orderId`, `purpose` (`deposit` or `final_payment`), `invoiceId`,
+`chatId`, `messageKey`, and optional `readyNotice`. Its payload's invoice UUID is used for
+`os:invoice:<invoiceId>` on every attempt, and `runInvoiceEnsure` re-reads eligibility and the
+frozen amount through Orders before and after the gateway call: a complete Draft with
+`depositStars` and no applied Deposit, or Awaiting Final Payment with non-null
+`finalPaymentStars` and no applied Final Payment. A winning or existing invoice produces a
+`telegram.send_message` job whose payload is the outgoing message plus
 `invoiceCheck: { orderId, invoiceId, purpose }`; the message is scheduled at
-`max(clock.now(), parent.runAt) + 1 ms` when created from the job path. When `handleJob` later
-dispatches a `telegram.send_message` job with `invoiceCheck`, it repeats the Deposit eligibility
-check, strips `invoiceCheck` before calling the Gateway, and treats an ineligible target as a
-completed suppression rather than an error. Only `purpose === "deposit"` currently consults
-`invoiceCheck`.
+`max(clock.now(), parent.runAt) + 1 ms` for Deposit and with no offset for Final Payment. When
+`handleJob` later dispatches a `telegram.send_message` job with `invoiceCheck`, it repeats the
+same purpose-specific eligibility check for either purpose, strips `invoiceCheck` before
+calling the Gateway, and treats an ineligible target as a completed suppression rather than an
+error.
 
 **Reason:** cancellation or settlement can happen while the link request is in flight or while the
 payment message waits for retry, and ticket-04 forbids sending an obsolete link. Storing the check
@@ -473,12 +478,14 @@ descriptor on the message payload lets the retryable job re-read current eligibi
 without a new job kind, a stored foreign key from the message job, or scheduler cancellation
 support, which the scheduler seam does not offer. Returning normally for a suppressed message
 marks the now-useless job done instead of retrying eight times or leaving a failed job for a
-terminal target. The 1 ms offset and parent `runAt` floor keep a message enqueued by
+terminal target. The 1 ms offset and parent `runAt` floor keep a Deposit message enqueued by
 `invoice.ensure` out of the scheduler batch that just ran the parent: ticket-05 tests assert one
 executed job per due pass while the test Clock stays at NOW despite a future `now` argument, and
 no spec records whether the same separation is needed beyond that fake scheduler behavior. The
-duplicate-message consequence of also attempting the message immediately is recorded in
-`notifications.md`.
+ticket-06 Final Payment path schedules its message job at `max(clock.now(), parent.runAt)`
+with 0 ms offset, and no spec or test records why it differs or whether Final Payment needs the
+same separation. The duplicate-message consequence of also attempting the message immediately is
+recorded in `notifications.md`.
 
 **Rejected alternative:** enqueue the payment message without a send-time check (rejected because
 a queued message would still be delivered after cancellation or settlement), throw from
@@ -517,3 +524,81 @@ nor send-time cancellation or settlement suppression.
 update the spec-02/spec-03 tests to drive the durable path or job runner. Rejected because it
 edits earlier tickets' tests and callers for a later ticket's behavior change.
 
+## First readiness commits durable Final Payment work and reports post-commit failure without rolling back readiness
+
+**Id:** 75d49b9b-8837-48d5-b123-a68a7f09b2b6
+**Type:** decision
+**Status:** active
+**Evidence:** inferred
+**Source:** dev/specs/spec-08.md user story 15 and Implementation Decisions ("Invoicing and recovery"); dev/tickets/spec-08/ticket-06.md; `src/app/operations/index.ts` (`uploadDeliverable`, `buildFinalPaymentInvoiceEnsurePayload`, `scheduleInvoiceEnsure`, `attemptInvoiceEnsure`, `runInvoiceEnsure`); tests/tdd/spec-08-ticket-06-test-01.ts, tests/tdd/spec-08-ticket-06-test-04.ts, tests/tdd/spec-04-ticket-02-test-02.ts; commit 8b4a9ed
+**Revisit when:** first readiness stops scheduling `invoice.ensure` in its transaction, or link creation can participate in that transaction
+
+`uploadDeliverable`'s In Progress branch registers the Deliverable version, calls
+`attachReadyDeliverable`, and, when the Customer chat resolves, schedules `invoice.ensure`
+with dedupe key `invoice:final_payment:<orderId>:ensure` and a payload carrying a generated
+`invoiceId`, `chatId`, `messageKey: order:<orderId>:ready`, `readyNotice: true`, and the
+eight-attempt five-second job policy. If scheduling throws inside the UnitOfWork, the Deliverable
+version, Order transition, and job all roll back. After commit
+`attemptInvoiceEnsure(payload, { rethrow: true })` runs `runInvoiceEnsure`: it re-reads
+eligibility and the frozen `finalPaymentStars` through Orders, requests the XTR link outside the
+transaction, then under lock inserts or reads the winning invoice and schedules its payment
+message job. If link creation or invoice insert fails after commit, readiness, the Deliverable
+version, and the pending `invoice.ensure` job stay committed and recover on a due run, while the
+upload call still rejects. The earlier spec-04 ticket-02 tests that asserted rollback of the
+version, Order, and notice on invoice or link failure now assert committed readiness, one pending
+job, and retry recovery.
+
+**Reason:** spec-08 requires `invoice.ensure` to commit with first readiness and be attempted
+only after commit. External Telegram link creation cannot be atomic with the database
+transaction, and a transient Telegram or storage failure after readiness must not undo the ready
+Order or lose the notice and invoice work; a committed retryable job is what recovers it. Keeping
+the schedule call inside the transaction still rolls back when no job was committed. Passing
+`rethrow: true` on upload preserves the existing caller-visible failure and ticket-02 rejection
+expectation while the committed state and job own retry; deliberate resends pass `false` to
+log and swallow.
+
+**Rejected alternative:** keep the former behavior of ensuring the Final Payment invoice and
+calling `createInvoiceLink` inside the upload transaction, rolling readiness back on failure.
+Rejected because a Telegram outage undid committed readiness and lost the notice instead of
+recovering through retry. Swallowing the post-commit upload failure (`rethrow: false`) or
+attempting once without a committed job was also rejected: the former hides that the Customer
+still has no link and changes the earlier upload failure contract, and the latter loses recovery
+if the process stops after commit.
+
+## Final Payment recovery reads the frozen Order half and reuses send-time suppression
+
+**Id:** b32bd101-16bb-4efe-924c-34ebdc8abb47
+**Type:** decision
+**Status:** active
+**Evidence:** inferred
+**Source:** dev/specs/spec-08.md user story 15 and Implementation Decisions ("Invoicing and recovery"); dev/tickets/spec-08/ticket-06.md; `src/app/operations/index.ts` (`invoiceTargetEligible`, `buildFinalPaymentInvoiceEnsurePayload`, `runInvoiceEnsure`, `resendFinalPayment`, `handleJob`, `uploadDeliverable`); tests/tdd/spec-08-ticket-06-test-01.ts, tests/tdd/spec-08-ticket-06-test-02.ts, tests/tdd/spec-08-ticket-06-test-03.ts, tests/tdd/spec-08-ticket-06-test-04.ts; commit 8b4a9ed
+**Revisit when:** the Final Payment amount can change after Awaiting Final Payment, or another payment purpose uses the shared eligibility check
+
+`invoiceTargetEligible` handles both payment purposes. For `final_payment` it requires the
+Order to exist, its state to be `awaiting_final_payment`, `finalPaymentStars` to be non-null,
+and no applied Payment for `{ orderId, purpose: "final_payment" }`, and returns the Order's
+frozen `finalPaymentStars` as the amount. `runInvoiceEnsure` calls it before requesting the
+link and again under lock before inserting or reusing the invoice; neither first readiness nor
+`resendFinalPayment` nor retries read Pricing. Deliberate resend from `سفارش‌های من` checks
+the owning Customer, state, and non-null `finalPaymentStars`, then schedules the same stable
+`invoice.ensure` key with a fresh message key, recovering a missing invoice or resending the
+winning link without a second obligation. Payment message jobs carry
+`invoiceCheck: { orderId, invoiceId, purpose: "final_payment" }`; `handleJob` repeats the
+eligibility check before sending and suppresses the message when the target is no longer
+eligible. A replacement upload while Awaiting Final Payment registers only another version and
+returns before readiness work, so it creates no new obligation or notice.
+
+**Reason:** the Order's frozen second half is the agreed Final Payment and is the only source
+that remains correct after a price publication, a restart without a Pricing pointer, or a
+replacement Deliverable. Rechecking state and applied Payment for both purposes extends the
+Deposit recovery guarantee to Final Payment so cancellation or settlement while a link request
+is in flight or while a combined notice waits for retry suppresses the obsolete obligation or
+message. Reusing one eligibility function keeps Deposit and Final Payment from drifting in what
+counts as payable.
+
+**Rejected alternative:** compute Final Payment from current Pricing or only consult Pricing on
+resend/retry. Rejected because a price raise would change the agreed split and a missing current
+version would make an existing obligation unpayable. Scheduling the notice without a send-time
+eligibility recheck, or creating a fresh invoice on each retry, was also rejected: the former
+could deliver an obsolete payment action after cancellation or settlement, and the latter would
+produce multiple live links for one Final Payment.

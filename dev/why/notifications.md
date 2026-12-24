@@ -10,25 +10,31 @@ name: notifications.md
 **Type:** decision
 **Status:** active
 **Evidence:** inferred
-**Source:** dev/specs/spec-04.md user stories 14–15 and Implementation Decisions ("First readiness", "Final Payment invoice and pre-checkout"); dev/specs/spec-05.md user stories 25–26 and Implementation Decisions ("Submission and fee invoice"); dev/system-design.md §8.1 and job table; `src/app/operations/index.ts` (`uploadDeliverable`, `resendFinalPayment`, `ensureRevisionFeeInvoice`, `scheduleRevisionFeePayment`, `attemptMessage`, `handleJob`, `TELEGRAM_MESSAGE_JOB`); `src/modules/notifications/index.ts`; tests/tdd/spec-04-ticket-02-test-03.ts, tests/tdd/spec-05-ticket-02-test-02.ts; commits 1638e74 and 250b475
+**Source:** dev/specs/spec-04.md user stories 14–15 and Implementation Decisions ("First readiness", "Final Payment invoice and pre-checkout"); dev/specs/spec-05.md user stories 25–26 and Implementation Decisions ("Submission and fee invoice"); dev/specs/spec-08.md Implementation Decisions ("Invoicing and recovery"); dev/system-design.md §8.1 and job table; `src/app/operations/index.ts` (`uploadDeliverable`, `resendFinalPayment`, `runInvoiceEnsure`, `attemptInvoiceEnsure`, `ensureRevisionFeeInvoice`, `scheduleRevisionFeePayment`, `attemptMessage`, `handleJob`, `TELEGRAM_MESSAGE_JOB`); `src/modules/notifications/index.ts`; tests/tdd/spec-04-ticket-02-test-03.ts, tests/tdd/spec-05-ticket-02-test-02.ts, tests/tdd/spec-08-ticket-06-test-01.ts; commits 1638e74, 250b475, and 8b4a9ed
 **Revisit when:** the scheduler can dispatch a job immediately and report its outcome, or messages no longer need both an immediate attempt and a durable record
 
-The first-upload transaction schedules `telegram.send_message` with `runAt = clock.now()`
-and the dedupe key `order:<orderId>:ready` carrying the ready notice, then after commit
-`attemptMessage` sends that payload directly once. Resending Final Payment from
-`سفارش‌های من` similarly schedules `invoice:<invoiceId>:send` at the current time and attempts
-the message after commit. The Revision Fee payment message uses the same pattern:
+First readiness now commits an `invoice.ensure` job inside the upload transaction and attempts
+it after commit through `attemptInvoiceEnsure`. Once `runInvoiceEnsure` has the winning Final
+Payment invoice it schedules `telegram.send_message` at `clock.now()` with dedupe key
+`order:<orderId>:ready` carrying the combined ready notice and payment action, then
+`attemptInvoiceEnsure` sends that payload directly once. Resending Final Payment from
+`سفارش‌های من` schedules `invoice.ensure` with a fresh message key and attempts the resulting
+payment message after commit. The Revision Fee payment message keeps the earlier pattern:
 `scheduleRevisionFeePayment` schedules `invoice:<invoiceId>:send` inside the submission or pay
-transaction and `attemptMessage` sends it after commit. Immediate send failures are logged as `notification_immediate_failed`
-and swallowed, leaving the scheduled job pending so the scheduler can retry it; `handleJob`
-dispatches a due `telegram.send_message` job to the Gateway.
+transaction and `attemptMessage` sends it after commit. Immediate send failures are logged as
+`notification_immediate_failed` and swallowed, leaving the scheduled job pending so the
+scheduler can retry it; `handleJob` dispatches a due `telegram.send_message` job to the
+Gateway.
 
 **Reason:** the ready notice must not wait for the Deadline or for the scheduler to next poll,
-but a delivery failure after the upload transaction commits must not lose the notice. Enqueuing
-the job inside the same transaction makes the durable record atomic with the readiness transition,
-while the direct attempt gives immediate delivery; the dedupe keys keep repeated triggers or
-payment requests from creating a second pending job. Swallowing the immediate error is what
-preserves the committed order state and lets the durable job own retries.
+but a failure after the upload transaction commits must not lose the notice or the payment
+action. Enqueuing `invoice.ensure` in the readiness transaction makes the durable recovery work
+atomic with the readiness transition, and the link-dependent message job is enqueued in the
+transaction that records the invoice; the direct attempt gives immediate delivery. The dedupe
+keys keep repeated triggers, retries, or payment requests from creating a second pending job.
+Swallowing an immediate message error is what preserves the committed order state and lets the
+durable job own retries; the upload's `attemptInvoiceEnsure` still rethrows post-commit failure
+to its caller, as recorded in `payments.md`.
 
 **Rejected alternative:** send directly without scheduling a job, or only schedule a job for the
 scheduler to deliver later. The first loses the notice permanently if Telegram fails after
@@ -82,3 +88,41 @@ without running due jobs and retry after immediate failure.
 **Open question:** whether at-least-once duplicate delivery of the ready notice, Final Payment,
 Revision Fee, and Deposit payment messages is acceptable, or a successful immediate attempt must
 complete the durable job so a later scheduler run is a no-op.
+
+## One Final Payment payload sends the combined ready notice on first readiness and only the action on resend
+
+**Id:** 196300d4-18f3-4634-ae55-1c6d6dd577a9
+**Type:** decision
+**Status:** active
+**Evidence:** inferred
+**Source:** dev/specs/spec-08.md user story 15 and Implementation Decisions ("Invoicing and recovery"); dev/tickets/spec-08/ticket-06.md; `src/app/operations/index.ts` (`InvoiceEnsurePayload`, `buildFinalPaymentInvoiceEnsurePayload`, `invoiceEnsureMessage`, `scheduleInvoicePaymentMessage`, `uploadDeliverable`, `resendFinalPayment`, `runInvoiceEnsure`); `src/modules/notifications/index.ts` (`readyNotice`, `finalPaymentMessage`); tests/tdd/spec-08-ticket-06-test-01.ts, tests/tdd/spec-08-ticket-06-test-02.ts, tests/tdd/spec-08-ticket-06-test-03.ts, tests/tdd/spec-08-ticket-06-test-04.ts; commit 8b4a9ed
+**Revisit when:** first readiness and deliberate resends stop sharing `invoice.ensure`, or the ready notice and Final Payment action become separate messages or keys
+
+`InvoiceEnsurePayload` is shared by Deposit and Final Payment and carries an optional
+`readyNotice` flag. `buildFinalPaymentInvoiceEnsurePayload(orderId, chatId, freshMessageKey)`
+uses `messageKey: order:<orderId>:ready` with `readyNotice: true` for first readiness and
+`messageKey: invoice:<invoiceId>:resend:<nextId>` with `readyNotice: false` for a deliberate
+resend. For Final Payment, `invoiceEnsureMessage` returns `readyNotice(invoice)` (the ready
+notice text with the frozen amount and the `پرداخت تسویه` button) when the flag is true, and
+`finalPaymentMessage(invoice)` (the payment-ready text and button only) when false. Both the
+existing-invoice branch and the newly inserted-invoice branch of `runInvoiceEnsure` schedule
+their message job with that same message key and an `invoiceCheck` descriptor. A failed link
+attempt retries the same payload, so the first delivered message after recovery is the combined
+ready notice and action once; a resend from `سفارش‌های من` sends only the payment action, and a
+replacement upload returns before readiness work and sends neither.
+
+**Reason:** ticket-06 requires the first message to combine `پروپوزال شما آماده است!` with its
+payment action and forbids a separate early notice, while the action cannot exist before the
+invoice link is recorded. Carrying the notice choice on the durable ensure payload lets retries
+after a lost link reply still produce exactly one combined message, and the stable
+`order:<orderId>:ready` key keeps the earlier readiness dedupe key and coalesces readiness
+retries. A deliberate resend must resend the winning link without re-announcing readiness, so it
+needs a fresh message key that does not collide with a completed readiness message job and a
+payload that suppresses the ready notice.
+
+**Rejected alternative:** schedule the ready notice separately from the payment message, or
+always use `readyNotice: true` / the stable key for resends. Separate messages would send either
+an early notice with no action or two messages where the spec requires one combined first
+message. Always sending the ready notice on retry would repeat it after a replacement upload or
+deliberate resend, while reusing the stable key for resends would collapse a deliberate new
+message into the completed readiness job and hide the resent action.
