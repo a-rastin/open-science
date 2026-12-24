@@ -632,7 +632,12 @@ ${listMarkup}`,
         : "";
     const degree =
       order.degree !== null ? DEGREE_LABELS[order.degree] : "—";
-    const major = order.major !== null ? MAJOR_LABELS[order.major] : "—";
+    const major =
+      order.major !== null
+        ? Object.hasOwn(MAJOR_LABELS, order.major)
+          ? MAJOR_LABELS[order.major]
+          : order.major
+        : "—";
     const rush =
       typeof order.rush === "boolean"
         ? order.rush

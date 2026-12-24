@@ -5,6 +5,7 @@ import {
   MAJORS_BY_DEGREE,
   ORDER_STATE_LABELS,
   type Degree,
+  type LegacyDegree,
   type Major,
   type Order,
   type Orders,
@@ -175,7 +176,13 @@ const DEGREE_PROMPT = "لطفا مقطع تحصیلی خود را انتخاب �
 const DEGREE_PROMPT_FIVE_DEGREES = "مقطع تحصیلی خود را انتخاب کنید";
 const SHOP_PAUSED_NOTICE = "ثبت سفارش جدید موقتاً متوقف است.";
 const MAJOR_PROMPT = "رشتهٔ تحصیلی خود را انتخاب کنید.";
+const MAJOR_PROMPT_FIVE_DEGREES = "نام رشته تحصیلی خود را وارد کنید";
 const TITLE_PROMPT = "عنوان پروپوزال خود را بنویسید.";
+const TITLE_PROMPT_FIVE_DEGREES = "عنوان پروپوزال خود را وارد کنید";
+const DEGREE_DISABLED_MESSAGE =
+  "این مقطع تحصیلی غیرفعال است. لطفاً یکی از مقاطع فعال را انتخاب کنید.";
+const DEGREE_PAUSED_MESSAGE =
+  "در حال حاضر هیچ مقطع تحصیلی فعال نیست و ثبت انتخاب موقتاً متوقف است.";
 const EDIT_TITLE_PROMPT = "عنوان جدید پروپوزال خود را بنویسید.";
 const TITLE_UPDATED_MESSAGE = "عنوان سفارش شما به‌روزرسانی شد.";
 const RUSH_PROMPT = "زمان تحویل سفارش را انتخاب کنید.";
@@ -264,20 +271,33 @@ function declarationKeyboard(): ReplyMarkup {
   };
 }
 
-function degreeKeyboard(): ReplyMarkup {
+function degreeKeyboard(degrees: readonly Degree[]): ReplyMarkup {
   return {
-    inline_keyboard: (Object.keys(DEGREE_LABELS) as Degree[]).map((degree) => [
+    inline_keyboard: degrees.map((degree) => [
       { text: DEGREE_LABELS[degree], callback_data: `degree:${degree}` },
     ]),
   };
 }
 
-function majorKeyboard(degree: Degree): ReplyMarkup {
+function majorKeyboard(degree: LegacyDegree): ReplyMarkup {
   return {
     inline_keyboard: MAJORS_BY_DEGREE[degree].map((major: Major) => [
       { text: MAJOR_LABELS[major], callback_data: `major:${major}` },
     ]),
   };
+}
+
+function displayMajor(major: string): string {
+  return Object.hasOwn(MAJOR_LABELS, major) ? MAJOR_LABELS[major] : major;
+}
+
+function escapeText(value: string): string {
+  return value
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
 }
 
 function rushKeyboard(offerId: string): ReplyMarkup {
@@ -313,10 +333,10 @@ function orderDetailText(order: Order): string {
     "جزئیات سفارش:",
     `وضعیت: ${ORDER_STATE_LABELS[order.state]}`,
   ];
-  if (order.title !== null) lines.push(`عنوان: ${order.title}`);
-  if (order.university !== null) lines.push(`دانشگاه: ${order.university}`);
+  if (order.title !== null) lines.push(`عنوان: ${escapeText(order.title)}`);
+  if (order.university !== null) lines.push(`دانشگاه: ${escapeText(order.university)}`);
   if (order.degree !== null) lines.push(`مقطع تحصیلی: ${DEGREE_LABELS[order.degree]}`);
-  if (order.major !== null) lines.push(`رشتهٔ تحصیلی: ${MAJOR_LABELS[order.major]}`);
+  if (order.major !== null) lines.push(`رشتهٔ تحصیلی: ${escapeText(displayMajor(order.major))}`);
   if (typeof order.rush === "boolean") {
     lines.push(`زمان تحویل: ${order.rush ? "عجله دارم" : "عادی"}`);
   }
@@ -488,6 +508,12 @@ export function createOperations({
       : DEGREE_PROMPT;
   }
 
+  async function titlePromptText(): Promise<string> {
+    return (await expandedPricing())
+      ? TITLE_PROMPT_FIVE_DEGREES
+      : TITLE_PROMPT;
+  }
+
   async function askUniversity(chatId: string, draftOrderId: string) {
     await uow.run((scope) =>
       scope.conversations.save({ chatId, step: "university", draftOrderId }),
@@ -496,18 +522,41 @@ export function createOperations({
   }
 
   async function askDegree(chatId: string, draftOrderId: string) {
+    let degrees: Degree[];
+    try {
+      degrees = await uow.run((scope) => scope.orders.enabledDegrees());
+    } catch (error) {
+      if (isDomainError(error, "PRICING_UNAVAILABLE")) {
+        await send(
+          chatId,
+          error instanceof DomainError
+            ? error.message
+            : PRICING_UNAVAILABLE_MESSAGE,
+        );
+        return;
+      }
+      throw error;
+    }
     await uow.run((scope) => scope.conversations.save({ chatId, step: "degree", draftOrderId }));
-    await send(chatId, await degreePromptText(), degreeKeyboard());
+    if (degrees.length === 0) {
+      await send(chatId, DEGREE_PAUSED_MESSAGE);
+      return;
+    }
+    await send(chatId, await degreePromptText(), degreeKeyboard(degrees));
   }
 
   async function askMajor(chatId: string, draftOrderId: string, degree: Degree) {
     await uow.run((scope) => scope.conversations.save({ chatId, step: "major", draftOrderId }));
-    await send(chatId, MAJOR_PROMPT, majorKeyboard(degree));
+    if (await expandedPricing()) {
+      await send(chatId, MAJOR_PROMPT_FIVE_DEGREES);
+      return;
+    }
+    await send(chatId, MAJOR_PROMPT, majorKeyboard(degree as LegacyDegree));
   }
 
   async function askTitle(chatId: string, draftOrderId: string) {
     await uow.run((scope) => scope.conversations.save({ chatId, step: "title", draftOrderId }));
-    await send(chatId, TITLE_PROMPT);
+    await send(chatId, await titlePromptText());
   }
 
   async function askRushOffer(chatId: string, draftOrderId: string) {
@@ -624,7 +673,7 @@ export function createOperations({
     } catch (error) {
       if (!isDomainError(error, "INVALID_INPUT")) throw error;
       await send(chatId, INVALID_INPUT_MESSAGE);
-      await send(chatId, TITLE_PROMPT);
+      await send(chatId, await titlePromptText());
       return;
     }
 
@@ -632,19 +681,106 @@ export function createOperations({
   }
 
   async function chooseDegree(chatId: string, draftOrderId: string, degree: string) {
-    let updated: Order;
+    let result:
+      | { kind: "selected"; degree: Degree }
+      | { kind: "disabled"; degrees: Degree[] }
+      | { kind: "stale" };
     try {
-      updated = await uow.run((scope) =>
-        scope.orders.updateDraft(draftOrderId, { degree: degree as Degree }),
+      result = await uow.run(async (scope) => {
+        const customer = await scope.customers.requireByChat(chatId);
+        const conversation =
+          typeof scope.conversations.lock === "function"
+            ? await scope.conversations.lock(chatId)
+            : await scope.conversations.get(chatId);
+        if (
+          !conversation ||
+          conversation.step !== "degree" ||
+          conversation.draftOrderId !== draftOrderId
+        ) {
+          return { kind: "stale" as const };
+        }
+        const locked =
+          typeof scope.orders.lock === "function"
+            ? await scope.orders.lock(draftOrderId)
+            : await scope.orders.get(draftOrderId);
+        if (
+          !locked ||
+          locked.customerPhone !== customer.phone ||
+          locked.state !== "draft"
+        ) {
+          return { kind: "stale" as const };
+        }
+        const selected = degree as Degree;
+        try {
+          await scope.orders.updateDraft(draftOrderId, { degree: selected });
+        } catch (error) {
+          if (isDomainError(error, "DEGREE_DISABLED")) {
+            const degrees = await scope.orders.enabledDegrees();
+            return { kind: "disabled" as const, degrees };
+          }
+          throw error;
+        }
+        await scope.conversations.save({
+          chatId,
+          step: "major",
+          draftOrderId,
+        });
+        return { kind: "selected" as const, degree: selected };
+      });
+    } catch (error) {
+      if (isDomainError(error, "PRICING_UNAVAILABLE")) {
+        await send(
+          chatId,
+          error instanceof DomainError
+            ? error.message
+            : PRICING_UNAVAILABLE_MESSAGE,
+        );
+        return;
+      }
+      if (
+        isDomainError(error, "INVALID_INPUT") ||
+        isDomainError(error, "INVALID_STATE_TRANSITION")
+      ) {
+        await send(chatId, STALE_CALLBACK_MESSAGE);
+        return;
+      }
+      throw error;
+    }
+
+    if (result.kind === "stale") {
+      await send(chatId, STALE_CALLBACK_MESSAGE);
+      return;
+    }
+    if (result.kind === "disabled") {
+      if (result.degrees.length === 0) {
+        await send(chatId, DEGREE_PAUSED_MESSAGE);
+        return;
+      }
+      await send(chatId, DEGREE_DISABLED_MESSAGE);
+      await send(
+        chatId,
+        await degreePromptText(),
+        degreeKeyboard(result.degrees),
       );
+      return;
+    }
+    await askMajor(chatId, draftOrderId, result.degree);
+  }
+
+  async function submitMajor(chatId: string, draftOrderId: string, major: string) {
+    try {
+      await uow.run((scope) => scope.orders.updateDraft(draftOrderId, { major }));
     } catch (error) {
       if (!isDomainError(error, "INVALID_INPUT")) throw error;
       await send(chatId, INVALID_INPUT_MESSAGE);
-      await send(chatId, await degreePromptText(), degreeKeyboard());
+      await send(
+        chatId,
+        (await expandedPricing()) ? MAJOR_PROMPT_FIVE_DEGREES : MAJOR_PROMPT,
+      );
       return;
     }
 
-    await askMajor(chatId, draftOrderId, updated.degree as Degree);
+    await askTitle(chatId, draftOrderId);
   }
 
   async function chooseMajor(chatId: string, draftOrderId: string, major: string) {
@@ -1868,6 +2004,11 @@ export function createOperations({
       return;
     }
 
+    if (conversation.step === "major") {
+      await submitMajor(chatId, draftOrderId, text);
+      return;
+    }
+
     if (conversation.step === "title") {
       await submitTitle(chatId, draftOrderId, text);
       return;
@@ -1950,6 +2091,10 @@ export function createOperations({
     }
 
     if (kind === "major") {
+      if (await expandedPricing()) {
+        await send(chatId, STALE_CALLBACK_MESSAGE);
+        return;
+      }
       await chooseMajor(chatId, draftOrderId, value);
       return;
     }

@@ -435,14 +435,6 @@ export function createSpec09Ticket04World(options: Ticket04WorldOptions = {}) {
     clock,
     invoiceLimits: ORDINARY_XTR_LIMITS,
   } as any);
-  const app = createServer({
-    config,
-    managerAuth,
-    gateway: appGateway,
-    clock,
-    pricing,
-  } as any);
-
   const ordersRepository = new Spec09Ticket04OrdersRepository();
   const conversations = new Spec09Ticket04ConversationStore();
   const customers = new Spec09Ticket04Customers();
@@ -458,6 +450,14 @@ export function createSpec09Ticket04World(options: Ticket04WorldOptions = {}) {
     clock,
     idSource,
   });
+  const app = createServer({
+    config,
+    managerAuth,
+    gateway: appGateway,
+    clock,
+    pricing,
+    orders,
+  } as any);
   const deliverables = {
     async listVersions() {
       return [];

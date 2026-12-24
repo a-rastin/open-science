@@ -1,11 +1,16 @@
-export type Degree = "professional_doctorate" | "clinical_specialty_doctorate";
+export type Degree =
+  | "clinical_subspecialty_doctorate"
+  | "clinical_specialty_doctorate"
+  | "professional_doctorate"
+  | "phd"
+  | "masters";
 
-export type Major =
-  | "medicine"
-  | "dentistry"
-  | "pharmacy"
-  | "internal_medicine"
-  | "general_surgery";
+export type LegacyDegree = Extract<
+  Degree,
+  "professional_doctorate" | "clinical_specialty_doctorate"
+>;
+
+export type Major = string;
 
 export type OrderState =
   | "draft"
@@ -19,11 +24,21 @@ export type OrderState =
 export const SERVICE = "proposal_writing";
 
 export const DEGREE_LABELS: Record<Degree, string> = {
-  professional_doctorate: "دکتری حرفه‌ای",
+  clinical_subspecialty_doctorate: "دکتری فوق تخصصی بالینی",
   clinical_specialty_doctorate: "دکتری تخصصی بالینی",
+  professional_doctorate: "دکتری حرفه‌ای",
+  phd: "PhD",
+  masters: "کارشناسی ارشد",
 };
 
-export const MAJOR_LABELS: Record<Major, string> = {
+export const DEGREE_ORDER = Object.keys(DEGREE_LABELS) as Degree[];
+
+export const LEGACY_DEGREE_ORDER: readonly LegacyDegree[] = [
+  "professional_doctorate",
+  "clinical_specialty_doctorate",
+];
+
+export const MAJOR_LABELS: Record<string, string> = {
   medicine: "پزشکی",
   dentistry: "دندان پزشکی",
   pharmacy: "داروسازی",
@@ -31,7 +46,7 @@ export const MAJOR_LABELS: Record<Major, string> = {
   general_surgery: "جراحی عمومی",
 };
 
-export const MAJORS_BY_DEGREE: Record<Degree, readonly Major[]> = {
+export const MAJORS_BY_DEGREE: Record<LegacyDegree, readonly Major[]> = {
   professional_doctorate: ["medicine", "dentistry", "pharmacy"],
   clinical_specialty_doctorate: ["internal_medicine", "general_surgery"],
 };
@@ -129,6 +144,7 @@ export interface Orders {
   createDraft(customerPhone: string): Promise<Order>;
   isIntakePaused(): Promise<boolean>;
   usesExpandedPricing(): Promise<boolean>;
+  enabledDegrees(): Promise<Degree[]>;
   lock?(orderId: string): Promise<Order | null>;
   updateDraft(orderId: string, patch: DraftPatch): Promise<Order>;
   offerOptions(orderId: string): Promise<PriceOptions>;
@@ -243,6 +259,7 @@ export interface Pricing {
     rush: boolean;
   }): VersionedQuote | Promise<VersionedQuote>;
   options(degree: Degree): Promise<PriceOptions>;
+  enabledDegrees(): Promise<Degree[]>;
   bind(
     degree: Degree,
     shownVersion: number,
@@ -272,17 +289,55 @@ const VERSION_ONE: PriceVersion = {
   formId: null,
 };
 
+const DEGREE_PRICE_FIELDS: Record<
+  Degree,
+  { base: keyof PriceVersion; enabled: keyof PriceVersion }
+> = {
+  clinical_subspecialty_doctorate: {
+    base: "subspecialtyBase",
+    enabled: "subspecialtyEnabled",
+  },
+  clinical_specialty_doctorate: {
+    base: "clinicalBase",
+    enabled: "clinicalEnabled",
+  },
+  professional_doctorate: {
+    base: "professionalBase",
+    enabled: "professionalEnabled",
+  },
+  phd: { base: "phdBase", enabled: "phdEnabled" },
+  masters: { base: "mastersBase", enabled: "mastersEnabled" },
+};
+
+function isExpandedVersion(version: PriceVersion): boolean {
+  return version.subspecialtyBase !== undefined;
+}
+
 function baseForDegree(version: PriceVersion, degree: Degree): number {
-  const base =
-    degree === "professional_doctorate"
-      ? version.professionalBase
-      : degree === "clinical_specialty_doctorate"
-        ? version.clinicalBase
-        : null;
-  if (base === null) {
+  if (!Object.hasOwn(DEGREE_LABELS, degree)) {
     throw new DomainError("INVALID_INPUT", "مقطع تحصیلی معتبر نیست.");
   }
+  const fields = DEGREE_PRICE_FIELDS[degree];
+  const base = version[fields.base];
+  if (typeof base !== "number" || !Number.isSafeInteger(base) || base <= 0) {
+    throw new DomainError("PRICING_UNAVAILABLE", "قیمت‌ها در دسترس نیستند.");
+  }
   return base;
+}
+
+function enabledDegreesForVersion(version: PriceVersion): Degree[] {
+  if (!isExpandedVersion(version)) return [...LEGACY_DEGREE_ORDER];
+  const degrees: Degree[] = [];
+  for (const degree of DEGREE_ORDER) {
+    const fields = DEGREE_PRICE_FIELDS[degree];
+    if (version[fields.enabled] !== true) continue;
+    const base = version[fields.base];
+    if (typeof base !== "number" || !Number.isSafeInteger(base) || base <= 0) {
+      throw new DomainError("PRICING_UNAVAILABLE", "قیمت‌ها در دسترس نیستند.");
+    }
+    degrees.push(degree);
+  }
+  return degrees;
 }
 
 function optionsFromVersion(
@@ -496,6 +551,9 @@ export function createPricing(options?: PricingOptions): Pricing {
       async options(degree) {
         return optionsFromVersion(VERSION_ONE, degree);
       },
+      async enabledDegrees() {
+        return [...LEGACY_DEGREE_ORDER];
+      },
       async bind(degree, shownVersion, rush) {
         const current = optionsFromVersion(VERSION_ONE, degree);
         const displayed =
@@ -586,6 +644,10 @@ export function createPricing(options?: PricingOptions): Pricing {
   async function priceOptions(degree: Degree): Promise<PriceOptions> {
     const current = await currentVersion();
     return optionsFromVersion(current, degree);
+  }
+  async function enabledDegrees(): Promise<Degree[]> {
+    const current = await currentVersionShared();
+    return enabledDegreesForVersion(current);
   }
   async function bind(
     degree: Degree,
@@ -703,6 +765,7 @@ export function createPricing(options?: PricingOptions): Pricing {
     },
     quoteVersion,
     options: priceOptions,
+    enabledDegrees,
     bind,
     getCurrent() {
       return repository.getCurrent();
@@ -824,6 +887,10 @@ export function createOrders({ repository, pricing, clock, idSource }: OrdersDep
       return current?.subspecialtyBase !== undefined;
     },
 
+    async enabledDegrees() {
+      return pricing.enabledDegrees();
+    },
+
     async createDraft(customerPhone) {
       const status = await pricing.getIntakeStatus();
       if (status.paused) {
@@ -872,8 +939,33 @@ export function createOrders({ repository, pricing, clock, idSource }: OrdersDep
         );
       }
 
-      const next: Order = { ...existing, ...patch, updatedAt: clock.now() };
-      validateDraft(next);
+      const normalizedPatch = { ...patch };
+      if (typeof normalizedPatch.university === "string") {
+        normalizedPatch.university = normalizedPatch.university.trim();
+      }
+      if (typeof normalizedPatch.major === "string") {
+        normalizedPatch.major = normalizedPatch.major.trim();
+      }
+      if (
+        normalizedPatch.degree !== undefined &&
+        normalizedPatch.degree !== null
+      ) {
+        if (!Object.hasOwn(DEGREE_LABELS, normalizedPatch.degree)) {
+          throw invalid("مقطع تحصیلی");
+        }
+        const enabled = await pricing.enabledDegrees();
+        if (!(enabled as string[]).includes(normalizedPatch.degree)) {
+          throw new DomainError(
+            "DEGREE_DISABLED",
+            "این مقطع تحصیلی در حال حاضر فعال نیست.",
+          );
+        }
+      }
+      const next: Order = { ...existing, ...normalizedPatch, updatedAt: clock.now() };
+      const current = await pricing.getCurrent();
+      const expanded =
+        current === null || current.subspecialtyBase !== undefined;
+      validateDraft(next, expanded);
 
       if (isComplete(next)) {
         const quote = await pricing.quoteVersion({ degree: next.degree, rush: next.rush });
@@ -922,7 +1014,11 @@ export function createOrders({ repository, pricing, clock, idSource }: OrdersDep
           finalPaymentStars: quote.finalPaymentStars,
           updatedAt: clock.now(),
         };
-        validateDraft(next);
+        const current = await pricing.getCurrent();
+        validateDraft(
+          next,
+          current === null || current.subspecialtyBase !== undefined,
+        );
         if (repository.updateIfState) {
           const updated = await repository.updateIfState(next, "draft");
           if (!updated) {
@@ -1253,9 +1349,13 @@ function invalid(field: string): DomainError {
   return new DomainError("INVALID_INPUT", `${field} معتبر نیست.`);
 }
 
-function validateDraft(order: Order): void {
+function validateDraft(order: Order, expanded: boolean): void {
   if (order.university !== null) {
-    if (typeof order.university !== "string" || order.university.trim() === "" || order.university.length > 200) {
+    if (
+      typeof order.university !== "string" ||
+      order.university.trim() === "" ||
+      [...order.university].length > 200
+    ) {
       throw invalid("نام دانشگاه");
     }
   }
@@ -1266,12 +1366,30 @@ function validateDraft(order: Order): void {
     }
   }
 
-  if (order.degree !== null && !Object.hasOwn(MAJORS_BY_DEGREE, order.degree)) {
-    throw invalid("مقطع تحصیلی");
+  if (order.degree !== null) {
+    if (
+      typeof order.degree !== "string" ||
+      !Object.hasOwn(DEGREE_LABELS, order.degree) ||
+      (!expanded && !Object.hasOwn(MAJORS_BY_DEGREE, order.degree))
+    ) {
+      throw invalid("مقطع تحصیلی");
+    }
   }
 
   if (order.major !== null) {
-    if (order.degree === null || !MAJORS_BY_DEGREE[order.degree].includes(order.major)) {
+    if (expanded) {
+      if (
+        typeof order.major !== "string" ||
+        order.major.trim() === "" ||
+        [...order.major].length > 200
+      ) {
+        throw invalid("رشتهٔ تحصیلی");
+      }
+    } else if (
+      order.degree === null ||
+      !Object.hasOwn(MAJORS_BY_DEGREE, order.degree) ||
+      !MAJORS_BY_DEGREE[order.degree as LegacyDegree].includes(order.major)
+    ) {
       throw invalid("رشتهٔ تحصیلی");
     }
   }
