@@ -61,7 +61,7 @@ name: index
 ## M
 
 - [manager-auth.md](manager-auth.md) — challenge persistence before link delivery, in-memory forwarded-IP rate limiting, logout flash cookie, and single-session logout
-- [manager-dashboard.md](manager-dashboard.md) — optional Orders, Payments, Deliverables, Operations (accept, cancel, and upload), and Pricing publication server dependencies for earlier ticket harnesses, and price history paged by an exclusive version cursor with the editor kept on current prices and a fresh form ID
+- [manager-dashboard.md](manager-dashboard.md) — optional Orders, Payments, Deliverables, Operations (accept, cancel, and upload), and Pricing publication server dependencies for earlier ticket harnesses, price history paged by an exclusive version cursor with the editor kept on current prices and a fresh form ID, and an expanded five-Degree price editor and history separating unavailable legacy fields from paused Degrees
 
 ## N
 
@@ -69,8 +69,8 @@ name: index
 
 ## O
 
-- [operations.md](operations.md) — hand-written SQL migration against the Drizzle ORM/drizzle-kit design (open conflict), per-migration transactions with applied-record inside the transaction, the open `lastDatabaseUrlConnect` workaround for zero-arity connect callbacks, and version-2 definition-pattern dropping of unnamed legacy Order constraints, manual pricing release checks on a disposable PostgreSQL copy rather than an automated SQL suite, and offline fail-closed pricing migration with restore verification without reseeding
-- [ordering.md](ordering.md) — frozen quotes, the even-total halves rule, Title-lock enforcement on save, actor-state cancellation matrix, stored acceptance Deadlines, atomic Deadline job scheduling with job-carried retry policy, exponential backoff with Telegram 429 override, missed-marker side-effect boundary, optional conditional repository updates, overdue marker precedence, static version-1 Pricing fallback versus repository-backed fail-closed pricing, gateway-adapter-owned XTR invoice limits with a duplicated Pricing default, an optional PricingRepository transaction seam for publication, pair-based price binding against the latest version with changed-price results, conversation→Order→FOR SHARE pointer locking with an in-process per-Order choice mutex and optional lock seams
+- [operations.md](operations.md) — hand-written SQL migration against the Drizzle ORM/drizzle-kit design (open conflict), per-migration transactions with applied-record inside the transaction, the open `lastDatabaseUrlConnect` workaround for zero-arity connect callbacks, version-2 definition-pattern dropping of unnamed legacy Order constraints, manual pricing release checks on a disposable PostgreSQL copy rather than an automated SQL suite, offline fail-closed pricing migration with restore verification without reseeding, and five-Degree expansion appending one complete publication under the pointer lock with a shape check and insert trigger
+- [ordering.md](ordering.md) — frozen quotes, the even-total halves rule, Title-lock enforcement on save, actor-state cancellation matrix, stored acceptance Deadlines, atomic Deadline job scheduling with job-carried retry policy, exponential backoff with Telegram 429 override, missed-marker side-effect boundary, optional conditional repository updates, overdue marker precedence, static version-1 Pricing fallback versus repository-backed fail-closed pricing, gateway-adapter-owned XTR invoice limits with a duplicated Pricing default, an optional PricingRepository transaction seam for publication, pair-based price binding against the latest version with changed-price results, conversation→Order→FOR SHARE pointer locking with an in-process per-Order choice mutex and optional lock seams, and optional expanded five-Degree price shapes validated as complete while preserving legacy two-Degree compatibility
 
 ## P
 

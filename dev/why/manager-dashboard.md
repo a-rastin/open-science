@@ -80,3 +80,34 @@ history row into the editor or reusing a form ID across history pages was also r
 because restoring earlier prices would overwrite or replay history instead of appending. The
 10-row page size is a local presentation constant; the spec sets no page size and no rejected
 size is recorded.
+
+## Expanded price editor and history separate unavailable legacy fields from paused Degrees
+
+**Id:** 174bfb50-cc1b-4bc2-96cb-2ad23a14b616
+**Type:** decision
+**Status:** active
+**Evidence:** inferred
+**Source:** dev/specs/spec-09.md user story 14 and Implementation Decisions ("Pricing and Manager Dashboard"); dev/system-design.md §6.1, §7, and §11.3; dev/tickets/spec-09/ticket-01.md; `src/app/server.ts` (`PRICE_DEGREES`, `PRICE_EDITOR_AMOUNT_FIELDS`, `PRICE_ENABLED_FIELDS`, `pricesEditorPage`, price POST route); `src/modules/manager-console/index.ts` (`PRICE_DEGREES`, `PRICE_EDITOR_FIELD_LABELS`); tests/tdd/spec-09-ticket-01-test-01.ts, tests/tdd/spec-09-ticket-01-test-02.ts, tests/tdd/spec-09-ticket-01-test-03.ts; commits 689f334 and a7ed4fb
+**Revisit when:** legacy rows are converted, historical rows gain a dedicated shape, or the editor is intended to edit a selected historical version
+
+The prices page renders five Degree base inputs and explicit `0`/`1` enabled radios in spec
+order (the fresh values are 1,000 / 900 / 800 / 800 / 700 with surcharge 150 and fee 100) and
+renders history rows from the current publication list. For an expanded row every base,
+surcharge, fee, and switch renders as its amount or `فعال`/`غیرفعال`; for a legacy two-Degree
+row the missing bases and switches render `در دسترس نیست`, never `۰` or `غیرفعال`. The editor
+always prefills from `current` (including expanded values and switches) and mints a fresh form
+ID, even when `?before=` views an older history page. The POST accepts the expanded twelve-field
+form or the earlier four-field amount form, requires each field exactly once, and rejects
+missing, duplicate, or unexpected fields and radio values other than `0` or `1`.
+
+**Reason:** spec-09 user story 14 requires history to distinguish fields that predate the
+columns from Degrees the Manager actually paused. Rendering a missing base as zero would present
+a false free price, and rendering a missing switch as disabled would falsely claim a pause;
+showing unavailable leaves the legacy row honest. Keeping the editor on current prices preserves
+the existing history pagination rule that browsing history is read-only, so a Manager cannot
+accidentally overwrite or reopen paused Degrees by submitting a historical page.
+
+**Rejected alternative:** backfill missing legacy fields with guessed bases or all-enabled
+switches, render nulls as zero/false, or prefill the editor from the displayed historical
+version. Backfilling alters immutable history and invents data; zero/disabled misreports absent
+fields; editing history would overwrite current prices instead of appending a publication.

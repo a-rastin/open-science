@@ -182,3 +182,41 @@ reseeding where needed. The spec and runbook reject rewriting obligations and re
 before reopening writes; no source records a considered alternative to the offline cutoff beyond
 the stated risk to publication, quoting, and fee assessment.
 
+## Five-Degree pricing expansion appends one complete version under the pointer lock
+
+**Id:** 37f06a2c-377b-4614-947a-d62c1f45d53c
+**Type:** decision
+**Type:** constraint
+**Status:** active
+**Evidence:** inferred
+**Source:** dev/specs/spec-09.md "Further Notes" and Implementation Decisions ("Pricing and Manager Dashboard"); dev/system-design.md §6.1 and §11.3; dev/system-architecture.md D8 and D9; dev/tickets/spec-09/ticket-01.md; `src/db/migrations/0003_five_degree_pricing.sql`; `src/modules/ordering/index.ts` (`createPricing.getCurrent`, `getVersion`); tests/tdd/spec-09-ticket-01-test-03.ts, tests/tdd/spec-09-ticket-01-test-04.ts; commits 689f334 and a7ed4fb
+**Revisit when:** another Degree is added, preserved legacy rows are migrated in place, runtime seeding returns, or the expansion no longer runs as a one-off offline step
+
+`0003_five_degree_pricing.sql` adds nullable named `subspecialty_base`, `phd_base`,
+`masters_base`, `subspecialty_enabled`, `clinical_enabled`, `professional_enabled`,
+`phd_enabled`, and `masters_enabled` columns without dropping or updating the two-Degree
+columns or rows. It aborts when a quoted Order lacks `quote_version` or a fee-required Revision
+Request lacks `fee_stars`/`fee_version`, adds `price_versions_expanded_shape_check` requiring
+all eight added fields absent or all present with positive even bases, locks `price_current`
+`FOR UPDATE`, and returns when the current version is already expanded. Otherwise it appends
+one version copied from the current row's bases, surcharge, and fee, adds 1,000 / 800 / 700 for
+subspecialty / PhD / masters, enables all five, stamps `NOW()` with null Manager and form ID,
+advances the pointer, and verifies the pointer names an expanded row. A `BEFORE INSERT` trigger
+rejects any later row without all expanded fields, and `Pricing` still returns
+`PRICING_UNAVAILABLE` when no current row exists rather than seeding version 1 at runtime.
+
+**Reason:** spec-09 and system-design §11.3 require two-Degree rows and every frozen reference to
+stay intact for historical explanations, while a single complete publication is added under the
+pointer lock. Keeping the added columns nullable lets old rows remain untouched, and the shape
+CHECK plus insert trigger prevent partially populated history or future two-Degree saves. The
+idempotent pointer check keeps a rerun from appending another publication, republishing, or
+reopening paused intake. Failing closed when the pointer is absent preserves the spec-08
+invariant that the database pointer owns prices and the app never silently seeds rates at
+runtime.
+
+**Rejected alternative:** alter or delete the legacy rows to fill in the new columns, allow
+partial or nullable expanded rows, reseed version 1 on startup when the pointer is missing, or
+append without locking the pointer. Rewriting rows breaks preserved history and frozen
+quote/fee references; partial rows make absent and disabled fields indistinguishable; runtime
+seeding would hide a missing pointer and could overwrite Manager publications or reopen intake.
+
