@@ -1908,7 +1908,7 @@ export function createOperations({
       if (!revision || revision.orderId !== order.id) {
         return reject(REVISION_REQUEST_NOT_FOUND_MESSAGE);
       }
-      if (revision.status !== "submitted") {
+      if (order.state !== "delivered" || revision.status !== "submitted") {
         return reject(REVISION_FEE_STALE_MESSAGE);
       }
       if (!revision.feeRequired) {
@@ -1941,6 +1941,18 @@ export function createOperations({
           order.state === "awaiting_final_payment";
     if (!payable) return reject(NOT_PAYABLE_MESSAGE);
 
+    const frozenAmount =
+      invoice.purpose === "deposit"
+        ? order.depositStars
+        : order.finalPaymentStars;
+    if (
+      frozenAmount === null ||
+      update.totalAmount !== frozenAmount ||
+      invoice.amountStars !== frozenAmount
+    ) {
+      return reject(AMOUNT_MESSAGE);
+    }
+
     const applied = await uow.run((scope) =>
       scope.payments.findApplied({ orderId: order.id, purpose: invoice.purpose }),
     );
@@ -1970,6 +1982,28 @@ export function createOperations({
     });
   }
 
+  async function orderCustomerMatches(
+    scope: OperationsScope,
+    order: Order | null,
+    chatId: string,
+    userId: string,
+  ): Promise<boolean> {
+    if (!order) return false;
+    const customer = await scope.customers.resolveByTelegramUser(userId);
+    let chatCustomer: { phone: string } | null = null;
+    try {
+      chatCustomer = await scope.customers.requireByChat(chatId);
+    } catch (error) {
+      if (!isDomainError(error, "CUSTOMER_UNVERIFIED")) throw error;
+    }
+    return (
+      !!customer &&
+      !!chatCustomer &&
+      order.customerPhone === customer.phone &&
+      order.customerPhone === chatCustomer.phone
+    );
+  }
+
   async function handleSuccessfulPayment(
     update: TelegramUpdate,
     context: { requestId?: string } = {},
@@ -1996,7 +2030,7 @@ export function createOperations({
           revisions && invoice.revisionRequestId
             ? await revisions.get(invoice.revisionRequestId)
             : null;
-        if (!revision || revision.orderId !== invoice.orderId) {
+        if (!revision) {
           logPaymentAnomaly(
             "revision_request_not_found",
             {
@@ -2024,13 +2058,9 @@ export function createOperations({
         });
         if (!recorded.isNew) return;
 
-        const frozenFee = revision.feeStars;
         if (
           update.currency !== "XTR" ||
-          update.totalAmount !== invoice.amountStars ||
-          !Number.isInteger(frozenFee) ||
-          (frozenFee ?? 0) <= 0 ||
-          invoice.amountStars !== frozenFee
+          update.totalAmount !== invoice.amountStars
         ) {
           logPaymentAnomaly(
             "invoice_mismatch",
@@ -2044,7 +2074,67 @@ export function createOperations({
           return;
         }
 
-        if (revision.status !== "submitted" || !revision.feeRequired) {
+        const order = await scope.orders.get(invoice.orderId);
+        if (
+          !order ||
+          !(await orderCustomerMatches(
+            scope,
+            order,
+            update.chatId,
+            update.userId,
+          ))
+        ) {
+          logPaymentAnomaly(
+            "order_not_payable",
+            {
+              paymentId: recorded.payment.id,
+              invoiceId: invoice.id,
+              orderId: invoice.orderId,
+            },
+            requestId,
+          );
+          return;
+        }
+
+        if (revision.orderId !== order.id) {
+          logPaymentAnomaly(
+            "revision_request_not_found",
+            {
+              invoicePayload: update.invoicePayload,
+              telegramPaymentChargeId: update.telegramPaymentChargeId,
+              invoiceId: invoice.id,
+              orderId: invoice.orderId,
+              revisionRequestId: invoice.revisionRequestId,
+            },
+            requestId,
+          );
+          return;
+        }
+
+        const frozenFee = revision.feeStars;
+        if (
+          !Number.isInteger(frozenFee) ||
+          (frozenFee ?? 0) <= 0 ||
+          invoice.amountStars !== frozenFee ||
+          update.totalAmount !== frozenFee
+        ) {
+          logPaymentAnomaly(
+            "invoice_mismatch",
+            {
+              paymentId: recorded.payment.id,
+              invoiceId: invoice.id,
+              orderId: invoice.orderId,
+            },
+            requestId,
+          );
+          return;
+        }
+
+        if (
+          order.state !== "delivered" ||
+          revision.status !== "submitted" ||
+          !revision.feeRequired
+        ) {
           logPaymentAnomaly(
             "revision_fee_not_payable",
             {
@@ -2112,10 +2202,43 @@ export function createOperations({
       }
 
       const order = await scope.orders.get(invoice.orderId);
+      if (
+        !order ||
+        !(await orderCustomerMatches(scope, order, update.chatId, update.userId))
+      ) {
+        logPaymentAnomaly(
+          "order_not_payable",
+          {
+            paymentId: recorded.payment.id,
+            invoiceId: invoice.id,
+            orderId: invoice.orderId,
+          },
+          requestId,
+        );
+        return;
+      }
+
       if (invoice.purpose === "final_payment") {
-        if (!order || order.state !== "awaiting_final_payment") {
+        const frozenAmount = order.finalPaymentStars;
+        if (order.state !== "awaiting_final_payment" || frozenAmount === null) {
           logPaymentAnomaly(
             "order_not_payable",
+            {
+              paymentId: recorded.payment.id,
+              invoiceId: invoice.id,
+              orderId: invoice.orderId,
+            },
+            requestId,
+          );
+          return;
+        }
+
+        if (
+          invoice.amountStars !== frozenAmount ||
+          update.totalAmount !== frozenAmount
+        ) {
+          logPaymentAnomaly(
+            "invoice_mismatch",
             {
               paymentId: recorded.payment.id,
               invoiceId: invoice.id,
@@ -2169,6 +2292,22 @@ export function createOperations({
       if (invoice.purpose !== "deposit" || !isCompleteDraft(order)) {
         logPaymentAnomaly(
           "order_not_payable",
+          {
+            paymentId: recorded.payment.id,
+            invoiceId: invoice.id,
+            orderId: invoice.orderId,
+          },
+          requestId,
+        );
+        return;
+      }
+
+      if (
+        invoice.amountStars !== order.depositStars ||
+        update.totalAmount !== order.depositStars
+      ) {
+        logPaymentAnomaly(
+          "invoice_mismatch",
           {
             paymentId: recorded.payment.id,
             invoiceId: invoice.id,
