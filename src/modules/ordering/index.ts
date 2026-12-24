@@ -536,6 +536,7 @@ export function createPricing(options?: PricingOptions): Pricing {
   const { repository } = options;
   const clock = options.clock ?? { now: () => new Date() };
   const invoiceLimits = options.invoiceLimits ?? DEFAULT_INVOICE_LIMITS;
+  let publicationTail: Promise<void> = Promise.resolve();
   async function currentVersion(): Promise<PriceVersion> {
     const current = await repository.getCurrent();
     if (!current) {
@@ -650,8 +651,18 @@ export function createPricing(options?: PricingOptions): Pricing {
       return next;
     };
 
-    if (repository.transaction) return repository.transaction(run);
-    return run(repository);
+    const previous = publicationTail;
+    let release!: () => void;
+    publicationTail = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await previous;
+    try {
+      if (repository.transaction) return await repository.transaction(run);
+      return await run(repository);
+    } finally {
+      release();
+    }
   }
   return {
     async quote(input) {
