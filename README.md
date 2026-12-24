@@ -219,3 +219,35 @@ Run these checks once a day:
   ```
 
   Deleting session rows invalidates every existing dashboard session immediately; logout in the dashboard only revokes the presented session.
+
+### Pricing release checks
+
+Run these manual checks before the first release with Manager price publication, before a later release that changes pricing, and after any restore. Perform every SQL check on a disposable PostgreSQL copy (a throwaway database populated from a recent backup) rather than against production; these checks are manual and not an automated SQL suite.
+
+**Prerequisites and ordinary XTR bounds:** confirm the Manager has pressed Start in the bot chat, the bot can post in the private delivery chat, Stars payments are enabled, and the release includes migration `0002_price_versions.sql`. Beside the Telegram adapter in `src/app/adapters/telegram.ts`, `TELEGRAM_XTR_INVOICE_LIMITS` and `TELEGRAM_XTR_INVOICE_LIMITS_SOURCE` record the verified ordinary XTR invoice bounds of 1 to 10,000 Stars and its Telegram source `https://core.telegram.org/bots/api#createinvoicelink`. Confirm those ordinary XTR invoice bounds and the Telegram source against the current Bot API `createInvoiceLink` documentation; do not infer them from unrelated Telegram payment limits.
+
+1. **Back up and stop old writers:** back up PostgreSQL with `ops/backup.sh` and confirm the backup with `ops/check-backup.sh`. Stop old writers before the one-off migration so no old process can publish prices, bind quotes, or assess fees during the upgrade:
+
+   ```sh
+   docker compose stop app
+   ```
+
+2. **Run the one-off migration:** run migrations once as a one-off step:
+
+   ```sh
+   docker compose run --rm app node dist/ops/migrate.js
+   ```
+
+   The migration transaction seeds version 1 and its singleton `price_current` pointer, verifies legacy quote splits against Degree and Rush before backfilling complete legacy quotes, and backfills chargeable Revision Requests at 100 Stars after checking existing invoices. Leave unquoted Drafts and unassessed Revision Requests unpriced.
+
+   **Failure stop conditions:** if verification finds inconsistent legacy splits, quote totals, or invoice obligations, the migration aborts and exits non-zero rather than rewriting obligations. Stop the release, leave writes shut down, and follow the compatible rollback or Restore procedure below.
+
+3. **Rehearse Ticket 01 legacy upgrade cases on the disposable PostgreSQL copy:** exercise both good consistent legacy records and inconsistent legacy cases, and confirm the inconsistent case aborts the migration without changing obligations. Verify fresh offers replace legacy Rush buttons when legacy Rush prompts are resumed.
+
+4. **Rehearse competing sessions:** in two competing sessions, hold binding through a save and reverse the lock acquisition order between the two sessions. Verify each binding and first fee assessment sees a single committed version and no mixed amounts.
+
+5. **Race saves and replay an earlier UUID:** race two saves from separate sessions and replay the earlier form UUID. Verify the last commit wins, replay identifies the original publication without moving the pointer, no duplicate version is written, and existing quotes and fees remain unchanged.
+
+6. **Restart and restore a backup containing Manager changes:** restart the app, then restore a backup that contains Manager price changes. Without reseeding, before reopening writes verify the singleton pointer, complete history, frozen references, splits, fees, and pending invoice recovery. Expected results: the pointer and complete history match the backup, frozen quotes and fees keep their original amounts and versions, and pending invoice recovery replays safely without reseeding.
+
+7. **If checks fail:** halt writes and keep the app stopped; do not reopen writes. Restore the backup (or perform the compatible rollback when the schema remains compatible with the previous image) and repeat these checks before reopening writes.
