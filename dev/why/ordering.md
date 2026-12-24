@@ -533,3 +533,35 @@ missing expanded fields with defaults in the adapter or domain. Requiring them r
 seams and cannot represent preserved two-Degree rows; filling defaults would fabricate rates or
 availability for historical rows and erase the distinction the manager history must show.
 
+## In-process promise chain serializes price publication
+
+**Id:** fe4fa2ca-b665-4bf9-b06a-dec7b02e1447
+**Type:** decision
+**Type:** workaround
+**Status:** active
+**Evidence:** inferred
+**Source:** dev/specs/spec-09.md Implementation Decisions ("Pricing and Manager Dashboard") and "Further Notes"; dev/tickets/spec-09/ticket-03.md; `src/modules/ordering/index.ts` (`createPricing.publish`, `publicationTail`); tests/tdd/spec-09-ticket-03-test-03.ts; commit 9a5883f
+**Revisit when:** publication moves to a separate process, a repository serializes concurrent publications itself, or the in-process queue is replaced by database-only locking
+
+`Pricing.publish` chains each call on a module-local `publicationTail` promise, awaits the
+previous publication, and releases its slot in `finally` around the repository transaction or
+direct run. Concurrent identical form submissions therefore run one after the other: the first
+appends the version, and the second finds the same form ID and returns that saved version.
+
+**Reason:** ticket-03 requires concurrent identical submissions to yield one publication and both
+requests to return the same saved version, and requires saves to serialize on the pointer. A
+repository transaction only serializes if its adapter actually locks the pointer; the in-memory
+fake transaction snapshots and restores state without locking, so two concurrent calls read the
+same current version, both pass the form lookup, and collide on the version number. The promise
+chain serializes publication in the single-process runtime and test seams while still leaving
+database pointer locking for cross-process safety. The queue slot is released on rejection so a
+failed save does not block later attempts.
+
+**Rejected alternative:** rely only on the repository transaction and `lockCurrentForUpdate`
+without an in-process queue, or reject the losing concurrent request as a conflict. Relying on the
+repository leaves fakes and adapters without real locks racy and can fail one concurrent retry
+with a duplicate-version error instead of returning the saved version; rejecting the second
+request violates the requirement that concurrent identical submissions succeed with one
+publication.
+
+
