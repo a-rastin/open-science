@@ -65,7 +65,7 @@ name: index
 
 ## N
 
-- [notifications.md](notifications.md) — immediate attempt plus durable message job (including Deposit and Final Payment recovery), combined first-readiness ready notice with fresh-key Final Payment resends, optional phone-to-chat lookup for ready notices, and the open question of a pending job after immediate success
+- [notifications.md](notifications.md) — immediate attempt plus durable message job for Deposit, Final Payment, and Revision Fee assessment, combined first-readiness ready notice with fresh-key Final Payment resends, optional phone-to-chat lookup for ready notices, and the open question of a pending job after immediate success
 
 ## O
 
@@ -74,13 +74,13 @@ name: index
 
 ## P
 
-- [payments.md](payments.md) — link-before-record invoices, one invoice reused per Order and purpose, purpose-aware validation-only pre-checkout with chat-bound ownership, atomic idempotent settlement with versioned Deliverable release, unattached anomalies, cancellation leaving Payments untouched, update-path applied-unrefunded uniqueness, a narrow zero-Star Revision Fee fake allowance, Revision Fee state labels derived from all Payments, direct Payments refunds independent of lifecycle state, process-local per-Payment refund serialization, durable Deposit and Final Payment recovery with send-time eligibility checks on payment-message jobs, post-commit Final Payment failure keeping committed readiness and retry work, frozen Final Payment eligibility without Pricing, optional atomic invoice insert and lock repository methods, and a retained synchronous requestDepositPayment compatibility path
+- [payments.md](payments.md) — link-before-record invoices, one invoice reused per Order and purpose, purpose-aware validation-only pre-checkout with chat-bound ownership, atomic idempotent settlement with versioned Deliverable release, unattached anomalies, cancellation leaving Payments untouched, update-path applied-unrefunded uniqueness, a narrow zero-Star Revision Fee fake allowance, Revision Fee state labels derived from all Payments, direct Payments refunds independent of lifecycle state, process-local per-Payment refund serialization, durable Deposit, Final Payment, and Revision Fee recovery with send-time eligibility checks on payment-message jobs, post-commit Final Payment failure keeping committed readiness and retry work, frozen Final Payment and request-scoped Revision Fee eligibility without Pricing, optional atomic invoice insert and lock repository methods, and a retained synchronous requestDepositPayment compatibility path
 
 ## Q
 
 ## R
 
-- [revisions.md](revisions.md) — optional Revisions and Manager-chat wiring for earlier Operations harnesses, payload-carried .docx forward jobs bypassing Deliverable release lookup, fee-required fallback when no first delivered Deliverable anchors the window, per-request Revision Fee invoice keying, submission rollback on invoice-link failure, fixed 100-Star pre-checkout amount enforcement, request-scoped pre-checkout and settlement eligibility, ignored unknown request targets, withdrawal keeping paid fees unrefunded, and post-commit settlement reply without durable retry, deferred commit of fee setup on unpaid confirmation, and in-transaction conditional free-to-fee fall-through at confirmation, and revision fulfilment branching in the deliverable upload with a dedicated guarded return to Delivered, and Confirmed-scoped revision deadline marking and overdue visibility with silent stale-job completion, best-effort post-commit fee-message resend on unpaid confirmation, and confirmFee current-price fallback for incomplete fee assessment
+- [revisions.md](revisions.md) — optional Revisions and Manager-chat wiring for earlier Operations harnesses, payload-carried .docx forward jobs bypassing Deliverable release lookup, fee-required fallback when no first delivered Deliverable anchors the window, lazy unpriced free eligibility with FOR SHARE pointer assessment and frozen Revision Fee, optional lock seams and lock ordering on intake and confirmation, request-keyed durable Revision Fee invoice.ensure replacing link-failure rollback, frozen fee amount checks at confirmation and pre-checkout, request-scoped pre-checkout and settlement eligibility, ignored unknown request targets, withdrawal keeping paid fees unrefunded, post-commit settlement reply without durable retry, deferred commit of fee setup on unpaid confirmation with post-commit fee-message resend, in-transaction conditional free-to-fee fall-through, revision fulfilment branching with a dedicated guarded return to Delivered, Confirmed-scoped revision deadline marking with silent stale-job completion, and confirmFee current-price fallback for incomplete fee assessment
 
 ## S
 

@@ -10,16 +10,16 @@ name: payments.md
 **Type:** decision
 **Status:** active
 **Evidence:** inferred
-**Source:** dev/specs/spec-02.md Implementation Decisions ("Invoices"); dev/specs/spec-04.md Implementation Decisions ("Final Payment invoice and pre-checkout"); dev/specs/spec-08.md Implementation Decisions ("Invoicing and recovery"); dev/system-design.md §4.3; `src/modules/payments/index.ts` (`ensureInvoice`, `invoicePayload`, `INVOICE_CURRENCY`); `src/app/operations/index.ts` (`runInvoiceEnsure`); tests/tdd/spec-02-ticket-02-test-01.ts, tests/tdd/spec-04-ticket-02-test-01.ts, tests/tdd/spec-08-ticket-06-test-01.ts; commit 8b4a9ed
+**Source:** dev/specs/spec-02.md Implementation Decisions ("Invoices"); dev/specs/spec-04.md Implementation Decisions ("Final Payment invoice and pre-checkout"); dev/specs/spec-08.md Implementation Decisions ("Invoicing and recovery"); dev/system-design.md §4.3; `src/modules/payments/index.ts` (`ensureInvoice`, `invoicePayload`, `INVOICE_CURRENCY`); `src/app/operations/index.ts` (`runInvoiceEnsure`); tests/tdd/spec-02-ticket-02-test-01.ts, tests/tdd/spec-04-ticket-02-test-01.ts, tests/tdd/spec-08-ticket-06-test-01.ts, tests/tdd/spec-08-ticket-07-test-02.ts; commits 8b4a9ed and cad0972
 **Revisit when:** the Telegram Gateway can create an invoice without a link, or invoices are reconciled from Telegram
 
 A Deposit, Final Payment, or Revision Fee invoice is created with a generated id and payload
-`os:invoice:<invoiceId>`, then `createInvoiceLink` is called for the Order's frozen Deposit or
-Final Payment amount in `XTR`. Only after Telegram returns a link is the invoice inserted in
-Payments; if the gateway call fails, no invoice exists. The shared `ensureInvoice` helper owns
-this lookup, link, and insert sequence for the synchronous Deposit and Revision Fee paths, and
-`Operations.runInvoiceEnsure` repeats the same order for durable `invoice.ensure` work
-(including Final Payment since spec-08).
+`os:invoice:<invoiceId>`, then `createInvoiceLink` is called for the Order's frozen Deposit,
+Final Payment, or Revision Fee amount in `XTR`. Only after Telegram returns a link is the invoice
+inserted in Payments; if the gateway call fails, no invoice exists. The shared `ensureInvoice`
+helper owns this lookup, link, and insert sequence for the retained synchronous Deposit
+compatibility path, and `Operations.runInvoiceEnsure` repeats the same order for durable
+`invoice.ensure` work for Deposit, Final Payment, and Revision Fee since spec-08.
 
 **Reason:** the Telegram link is obtained from an external service that can fail. Recording first
 would leave an invoice row with a missing or placeholder link and require a recovery state or
@@ -455,45 +455,48 @@ misses while a payload-conflict winner exists.
 **Type:** decision
 **Status:** active
 **Evidence:** inferred
-**Source:** dev/specs/spec-08.md Implementation Decisions ("Invoicing and recovery"); dev/tickets/spec-08/ticket-04.md, dev/tickets/spec-08/ticket-06.md; `src/app/operations/index.ts` (`InvoiceEnsurePayload`, `buildDepositInvoiceEnsurePayload`, `buildFinalPaymentInvoiceEnsurePayload`, `runInvoiceEnsure`, `attemptInvoiceEnsure`, `handleJob`, `invoiceTargetEligible`); tests/tdd/spec-08-ticket-04-test-02.ts, tests/tdd/spec-08-ticket-04-test-04.ts, tests/tdd/spec-08-ticket-06-test-02.ts; commits 3ff40cf and 8b4a9ed
-**Revisit when:** another payment purpose uses invoice.ensure, the scheduler can cancel or inspect enqueued jobs, or message eligibility needs more than order state and an applied Payment
+**Source:** dev/specs/spec-08.md Implementation Decisions ("Invoicing and recovery"); dev/tickets/spec-08/ticket-04.md, dev/tickets/spec-08/ticket-06.md, dev/tickets/spec-08/ticket-07.md; `src/app/operations/index.ts` (`InvoiceEnsurePayload`, `buildDepositInvoiceEnsurePayload`, `buildFinalPaymentInvoiceEnsurePayload`, `buildRevisionFeeInvoiceEnsurePayload`, `runInvoiceEnsure`, `attemptInvoiceEnsure`, `handleJob`, `invoiceTargetEligible`); tests/tdd/spec-08-ticket-04-test-02.ts, tests/tdd/spec-08-ticket-04-test-04.ts, tests/tdd/spec-08-ticket-06-test-02.ts, tests/tdd/spec-08-ticket-07-test-04.ts; commits 3ff40cf, 8b4a9ed, and cad0972
+**Revisit when:** another payment purpose uses invoice.ensure, the scheduler can cancel or inspect enqueued jobs, or message eligibility needs more than order or request state and an applied Payment
 
-`invoice.ensure` carries `orderId`, `purpose` (`deposit` or `final_payment`), `invoiceId`,
-`chatId`, `messageKey`, and optional `readyNotice`. Its payload's invoice UUID is used for
+`invoice.ensure` carries `orderId`, `purpose` (`deposit`, `final_payment`, or `revision_fee`),
+`invoiceId`, `chatId`, `messageKey`, optional `readyNotice`, and for `revision_fee` a required
+non-empty `revisionRequestId`. Its payload's invoice UUID is used for
 `os:invoice:<invoiceId>` on every attempt, and `runInvoiceEnsure` re-reads eligibility and the
-frozen amount through Orders before and after the gateway call: a complete Draft with
-`depositStars` and no applied Deposit, or Awaiting Final Payment with non-null
-`finalPaymentStars` and no applied Final Payment. A winning or existing invoice produces a
-`telegram.send_message` job whose payload is the outgoing message plus
-`invoiceCheck: { orderId, invoiceId, purpose }`; the message is scheduled at
-`max(clock.now(), parent.runAt) + 1 ms` for Deposit and with no offset for Final Payment. When
-`handleJob` later dispatches a `telegram.send_message` job with `invoiceCheck`, it repeats the
-same purpose-specific eligibility check for either purpose, strips `invoiceCheck` before
-calling the Gateway, and treats an ineligible target as a completed suppression rather than an
-error.
+frozen amount through Orders or Revisions before and after the gateway call: a complete Draft with
+`depositStars` and no applied Deposit, Awaiting Final Payment with non-null
+`finalPaymentStars` and no applied Final Payment, or a Submitted fee-required Revision Request on
+a Delivered Order with a positive integer `feeStars` and no applied request-scoped Payment. A
+winning or existing invoice produces a `telegram.send_message` job whose payload is the outgoing
+message plus `invoiceCheck: { orderId, invoiceId, purpose, revisionRequestId }`; the message is
+scheduled at `max(clock.now(), parent.runAt) + 1 ms` for Deposit and with no offset for Final
+Payment and Revision Fee. When `handleJob` later dispatches a `telegram.send_message` job with
+`invoiceCheck`, it repeats the same purpose-specific eligibility check for all three purposes,
+strips `invoiceCheck` before calling the Gateway, and treats an ineligible target as a completed
+suppression rather than an error. For Revision Fee the request id also keys the ensure dedupe and
+payment message, so a queued message is suppressed after withdrawal or settlement.
 
-**Reason:** cancellation or settlement can happen while the link request is in flight or while the
-payment message waits for retry, and ticket-04 forbids sending an obsolete link. Storing the check
-descriptor on the message payload lets the retryable job re-read current eligibility at send time
-without a new job kind, a stored foreign key from the message job, or scheduler cancellation
-support, which the scheduler seam does not offer. Returning normally for a suppressed message
-marks the now-useless job done instead of retrying eight times or leaving a failed job for a
-terminal target. The 1 ms offset and parent `runAt` floor keep a Deposit message enqueued by
-`invoice.ensure` out of the scheduler batch that just ran the parent: ticket-05 tests assert one
-executed job per due pass while the test Clock stays at NOW despite a future `now` argument, and
-no spec records whether the same separation is needed beyond that fake scheduler behavior. The
-ticket-06 Final Payment path schedules its message job at `max(clock.now(), parent.runAt)`
-with 0 ms offset, and no spec or test records why it differs or whether Final Payment needs the
-same separation. The duplicate-message consequence of also attempting the message immediately is
-recorded in `notifications.md`.
+**Reason:** cancellation, settlement, withdrawal, or confirmation can happen while the link
+request is in flight or while the payment message waits for retry, and ticket-04/ticket-07 forbid
+sending an obsolete link. Storing the check descriptor on the message payload lets the retryable
+job re-read current eligibility at send time without a new job kind, a stored foreign key from the
+message job, or scheduler cancellation support, which the scheduler seam does not offer. Returning
+normally for a suppressed message marks the now-useless job done instead of retrying eight times
+or leaving a failed job for a terminal target. The 1 ms offset and parent `runAt` floor keep a
+Deposit message enqueued by `invoice.ensure` out of the scheduler batch that just ran the parent:
+ticket-05 tests assert one executed job per due pass while the test Clock stays at NOW despite a
+future `now` argument, and no spec records whether the same separation is needed beyond that fake
+scheduler behavior. The ticket-06 Final Payment path and ticket-07 Revision Fee path schedule
+their message jobs at `max(clock.now(), parent.runAt)` with 0 ms offset, and no spec or test
+records why they differ or whether those purposes need the same separation. The duplicate-message
+consequence of also attempting the message immediately is recorded in `notifications.md`.
 
 **Rejected alternative:** enqueue the payment message without a send-time check (rejected because
-a queued message would still be delivered after cancellation or settlement), throw from
-`handleJob` when ineligible (rejected because a terminal cancellation or settlement would burn
-all retries and end as a failed job), or add scheduler cancellation/lookup (rejected because the
-scheduler seam has no such operation and the job remains valid until it runs). Checking only at
-`invoice.ensure` time was also rejected because cancellation or settlement can race the message
-send.
+a queued message would still be delivered after cancellation, settlement, withdrawal, or
+confirmation), throw from `handleJob` when ineligible (rejected because a terminal cancellation or
+settlement would burn all retries and end as a failed job), or add scheduler cancellation/lookup
+(rejected because the scheduler seam has no such operation and the job remains valid until it
+runs). Checking only at `invoice.ensure` time was also rejected because cancellation, settlement,
+or withdrawal can race the message send.
 
 
 ## Exported requestDepositPayment keeps the synchronous Deposit path for earlier tests

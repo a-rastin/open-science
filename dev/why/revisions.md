@@ -55,12 +55,12 @@ When `deliverables.firstDeliveredAt(orderId)` returns `null`, `feeRequiredAt` gr
 **Type:** decision
 **Status:** active
 **Evidence:** inferred
-**Source:** dev/specs/spec-05.md user stories 14, 25, and 27 and Implementation Decisions ("Submission and fee invoice"); dev/tickets/spec-05/ticket-02.md; `src/app/operations/index.ts` (`ensureRevisionFeeInvoice`, `scheduleRevisionFeePayment`, `payRevisionFee`, `handleRevisionIntakeMessage`); `src/modules/payments/index.ts` (`InvoiceTarget`, `ensureInvoice`); `tests/tdd/spec-05-ticket-02-test-01.ts`; commits 64d4637 and 250b475
+**Source:** dev/specs/spec-05.md user stories 14, 25, and 27 and Implementation Decisions ("Submission and fee invoice"); dev/specs/spec-08.md Implementation Decisions ("Invoicing and recovery"); dev/tickets/spec-05/ticket-02.md, dev/tickets/spec-08/ticket-07.md; `src/app/operations/index.ts` (`buildRevisionFeeInvoiceEnsurePayload`, `scheduleInvoiceEnsure`, `runInvoiceEnsure`, `payRevisionFee`, `handleRevisionIntakeMessage`); `src/modules/payments/index.ts` (`InvoiceTarget`, `ensureInvoice`); `tests/tdd/spec-05-ticket-02-test-01.ts`, `tests/tdd/spec-08-ticket-07-test-04.ts`; commits 64d4637, 250b475, and cad0972
 **Revisit when:** an Order can hold only one outstanding Revision Fee invoice, or Revision Fee invoices are reconciled by Order rather than by request
 
-A Revision Fee invoice uses target `{ orderId, purpose: "revision_fee", revisionRequestId }`. `ensureInvoice` therefore reuses an invoice per Revision Request, while two sequential fee-required requests on the same Order receive distinct invoices with distinct `os:invoice:<invoiceId>` payloads. Submission ensures the invoice and schedules its payment message only when creating a new Submitted request with `feeRequired` true; content edits keep the same request and invoice/payment linkage without re-ensuring or resending, while the pay action and Order detail ensure a missing invoice and resend through the deduped `invoice:<invoiceId>:send` job.
+A Revision Fee invoice uses target `{ orderId, purpose: "revision_fee", revisionRequestId }`. New chargeable submission and unpaid confirmation schedule `invoice.ensure` with dedupe key `invoice:revision_fee:<requestId>:ensure` and payment message key `invoice:revision_fee:<requestId>:send`; the pay action schedules the same ensure key. The request id rather than the generated invoice id keeps repeated ensures, retries, and the pay action coalesced even when a new payload's generated `invoiceId` differs from the already winning invoice. `runInvoiceEnsure` reuses the invoice for the request's target, so two sequential fee-required requests on the same Order receive distinct invoices and distinct `os:invoice:<invoiceId>` payloads. Content edits keep the same request, assessment, invoice, and payment linkage without re-ensuring or resending.
 
-**Reason:** Deposit and Final Payment are one per Order and purpose because an Order pays each once. A Revision Fee belongs to a Revision Request, and one Order can later produce another request after withdrawal or fulfilment, so keying only by Order and purpose would let a new request reuse an earlier request's invoice and payment linkage, and an old payable link could settle the wrong request. Adding `revisionRequestId` preserves the Order linkage while isolating requests; reusing the stored invoice row and link across repeated pay actions avoids conflicting payable links for one request.
+**Reason:** Deposit and Final Payment are one per Order and purpose because an Order pays each once. A Revision Fee belongs to a Revision Request, and one Order can later produce another request after withdrawal or fulfilment, so keying only by Order and purpose would let a new request reuse an earlier request's invoice and payment linkage, and an old payable link could settle the wrong request. Adding `revisionRequestId` preserves the Order linkage while isolating requests, and the request-keyed dedupe/message keys remain stable before the winning invoice id is known. Reusing the stored invoice row and link across repeated pay actions avoids conflicting payable links for one request.
 
 **Rejected alternative:** key Revision Fee by `{ orderId, purpose }` alone like Deposit and Final Payment, or issue a fresh invoice per pay action. Keying by Order and purpose was rejected because sequential requests would collide on one invoice and its payload; issuing a new invoice per request to pay was rejected because repeated pay actions would produce multiple live links for the same Revision Fee.
 
@@ -68,10 +68,12 @@ A Revision Fee invoice uses target `{ orderId, purpose: "revision_fee", revision
 
 **Id:** 49dab0f4-6120-440e-8fb9-70ef33af7068
 **Type:** decision
-**Status:** active
+**Status:** superseded
 **Evidence:** inferred
 **Source:** dev/specs/spec-05.md Implementation Decisions ("Submission and fee invoice"); dev/tickets/spec-05/ticket-02.md; `src/app/operations/index.ts` (`handleRevisionIntakeMessage`, `ensureRevisionFeeInvoice`); `src/modules/payments/index.ts` (`ensureInvoice`); `tests/tdd/spec-05-ticket-02-test-01.ts`; commits 64d4637 and 250b475
 **Revisit when:** invoice link creation moves to a durable job or a Submitted request may exist without a payable invoice
+
+Superseded by "Revision Fee assessment commits durable invoice.ensure instead of rolling back the Submitted request" below.
 
 For a new Submitted request with `feeRequired` true, `handleRevisionIntakeMessage` calls `ensureRevisionFeeInvoice` inside the same `uow.run` transaction that creates the request and schedules the `.docx` forward and payment message jobs. `ensureInvoice` calls Telegram `createInvoiceLink` before recording the invoice; if it throws, the whole transaction rolls back, leaving no Submitted request, invoice, or scheduled job, and the error propagates to the intake handler rather than being translated into a revision validation reply.
 
@@ -83,10 +85,12 @@ For a new Submitted request with `feeRequired` true, `handleRevisionIntakeMessag
 
 **Id:** d5c30150-29b0-4115-bdf2-9ea17c69d4c9
 **Type:** decision
-**Status:** active
+**Status:** superseded
 **Evidence:** inferred
 **Source:** dev/specs/spec-05.md user stories 28-29 and Implementation Decisions ("Revision Fee pre-checkout and settlement"); dev/tickets/spec-05/ticket-03.md; `src/app/operations/index.ts` (`handlePreCheckout`, `REVISION_FEE_STARS`); tests/tdd/spec-05-ticket-03-test-03.ts; commits 58913af and 70fac27
 **Revisit when:** the Revision Fee amount becomes configurable or per-Order, or pre-checkout stops checking a stored invoice's own amount
+
+Superseded by "Frozen Revision Fee governs confirmation and pre-checkout amount checks" below.
 
 For a `revision_fee` invoice, pre-checkout still requires the querying amount to equal the stored invoice amount, then additionally requires both `invoice.amountStars` and `update.totalAmount` to equal `REVISION_FEE_STARS` (100), rejecting with the amount mismatch message when either differs. This is stricter than the Deposit and Final Payment path, which compares the observed amount only to the invoice row.
 
@@ -115,12 +119,12 @@ After the shared invoice, owner, currency, and amount checks, a `revision_fee` p
 **Type:** decision
 **Status:** active
 **Evidence:** inferred
-**Source:** dev/specs/spec-05.md user stories 30–32 and Implementation Decisions ("Revision Fee pre-checkout and settlement"); dev/tickets/spec-05/ticket-04.md; `src/app/operations/index.ts` (`handleSuccessfulPayment`, `REVISION_FEE_RECORDED_MESSAGE`); `src/modules/payments/index.ts` (`recordSuccessfulPayment`, `findApplied`); tests/tdd/spec-05-ticket-04-test-01.ts, tests/tdd/spec-05-ticket-04-test-03.ts, tests/tdd/spec-05-ticket-04-test-04.ts; commits a5549b9 and 6261930
-**Revisit when:** a Revision Fee Payment can be recorded without an existing Revision Request, or request-scoped eligibility and fixed-fee checks move into Payments
+**Source:** dev/specs/spec-05.md user stories 30–32 and Implementation Decisions ("Revision Fee pre-checkout and settlement"); dev/specs/spec-08.md Implementation Decisions ("Revision Fee assessment", "Invoicing and recovery"); dev/tickets/spec-05/ticket-04.md, dev/tickets/spec-08/ticket-07.md; `src/app/operations/index.ts` (`handleSuccessfulPayment`, `REVISION_FEE_RECORDED_MESSAGE`); `src/modules/payments/index.ts` (`recordSuccessfulPayment`, `findApplied`); tests/tdd/spec-05-ticket-04-test-01.ts, tests/tdd/spec-05-ticket-04-test-03.ts, tests/tdd/spec-05-ticket-04-test-04.ts, tests/tdd/spec-08-ticket-07-test-04.ts; commits a5549b9, 6261930, and cad0972
+**Revisit when:** a Revision Fee Payment can be recorded without an existing Revision Request, or request-scoped eligibility and frozen-fee checks move into Payments
 
-For a `revision_fee` invoice, `handleSuccessfulPayment` resolves the invoice's Revision Request before calling `recordSuccessfulPayment`. If Revisions support is absent, `invoice.revisionRequestId` is null, the request does not exist, or `revision.orderId` differs from the invoice's Order, it logs a `payment_anomaly` and returns without recording a Payment or replying. Once the request resolves, it records the Payment with observed amount and request reference, then requires currency `XTR`, observed amount equal to both the stored invoice amount and `REVISION_FEE_STARS`, request status `submitted` with `feeRequired` true, and no applied unrefunded `revision_fee` Payment for that `revisionRequestId`. Each failed check leaves the newly recorded Payment unattached, logs an anomaly, and changes no request, Order, or job state.
+For a `revision_fee` invoice, `handleSuccessfulPayment` resolves the invoice's Revision Request before calling `recordSuccessfulPayment`. If Revisions support is absent, `invoice.revisionRequestId` is null, the request does not exist, or `revision.orderId` differs from the invoice's Order, it logs a `payment_anomaly` and returns without recording a Payment or replying. Once the request resolves, it records the Payment with observed amount and request reference, then requires currency `XTR`, observed amount equal to both the stored invoice amount and the request's positive integer `feeStars`, request status `submitted` with `feeRequired` true, and no applied unrefunded `revision_fee` Payment for that `revisionRequestId`. Each failed check leaves the newly recorded Payment unattached, logs an anomaly, and changes no request, Order, or job state.
 
-**Reason:** the Revision Fee belongs to one Revision Request, so an invoice whose request cannot be resolved has no valid target and must be treated like an unknown payload rather than pointing a Payment at a missing or foreign request. Once a real request exists, a mismatched, late, or duplicate charge still means Stars moved and must remain recorded for refund, while the request-scoped applied lookup and fixed 100-Star check repeat the pre-checkout gate so a stale or corrupt invoice cannot attach a payment to work it does not cover.
+**Reason:** the Revision Fee belongs to one Revision Request, so an invoice whose request cannot be resolved has no valid target and must be treated like an unknown payload rather than pointing a Payment at a missing or foreign request. Once a real request exists, a mismatched, late, or duplicate charge still means Stars moved and must remain recorded for refund, while the request-scoped applied lookup and frozen-fee check repeat the pre-checkout gate so a stale or corrupt invoice cannot attach a payment to work it does not cover.
 
 **Rejected alternative:** record an unattached Payment using the invoice's `revisionRequestId` even when the request is missing, or apply a request-resolved Payment without re-checking amount, fee state, and applied status. Rejected because the first creates an orphan Payment that cannot be tied to an Order's request and the second lets a mismatched or duplicate fee count toward confirmation. Ignoring every invalid Revision Fee observation was also rejected because it would erase the refund record for real Stars.
 
@@ -161,14 +165,14 @@ On an applied Revision Fee, `handleSuccessfulPayment` stores the Persian confirm
 **Type:** decision
 **Status:** active
 **Evidence:** inferred
-**Source:** dev/specs/spec-05.md user stories 24, 26, and 38 and Implementation Decisions ("Confirmation"); dev/tickets/spec-05/ticket-05.md; `src/app/operations/index.ts` (`confirmRevision`); `src/modules/revisions/index.ts` (`markFeeRequired`); tests/tdd/spec-05-ticket-05-test-04.ts; commits cf20127 and dc113a0
+**Source:** dev/specs/spec-05.md user stories 24, 26, and 38 and Implementation Decisions ("Confirmation"); dev/specs/spec-08.md Implementation Decisions ("Revision Fee assessment", "Invoicing and recovery"); dev/tickets/spec-05/ticket-05.md, dev/tickets/spec-08/ticket-07.md; `src/app/operations/index.ts` (`confirmRevision`, `scheduleInvoiceEnsure`, `attemptInvoiceEnsure`); `src/modules/revisions/index.ts` (`markFeeRequired`); tests/tdd/spec-05-ticket-05-test-04.ts, tests/tdd/spec-08-ticket-07-test-03.ts; commits cf20127, dc113a0, and cad0972
 **Revisit when:** confirmation stops needing an invoice or payment message at reveal time, or fee setup moves to a separately retried job
 
-When `Operations.confirmRevision` takes the fee path and `payments.findApplied` finds no applied unrefunded Revision Fee Payment for the request, it still calls `markFeeRequired`, ensures the Revision Fee invoice, and schedules the payment message, then records an `unpaid` flag and returns `null` from the `uow.run` callback. Only after the transaction commits does it throw `DomainError("REVISION_FEE_UNPAID", ...)`. The request stays Submitted, the Order stays Delivered, no entitlement is spent, and no `revision.deadline_due` job is scheduled, but `fee_required: true`, the invoice, and its payment job persist.
+When `Operations.confirmRevision` takes the fee path and `payments.findApplied` finds no applied unrefunded Revision Fee Payment matching the request's frozen `feeStars`, it still calls `markFeeRequired`, schedules durable `invoice.ensure`, then records an `unpaid` flag and returns `null` from the `uow.run` callback. Only after the transaction commits does it call `attemptInvoiceEnsure(payload, { rethrow: false })` and throw `DomainError("REVISION_FEE_UNPAID", ...)`. The request stays Submitted with its frozen fee, the Order stays Delivered, no entitlement is spent, and no `revision.deadline_due` job is scheduled, but `fee_required: true`, the fee fields, and the `invoice.ensure` job (and invoice/message once ensured) persist.
 
-**Reason:** a free-eligible request can reach confirmation after the 30-day Revision Window closed or after another confirmation spent the entitlement, and its stored `fee_required` is still false with no invoice. Throwing inside the transaction would roll back the fee-required flip, invoice, and payment message, leaving a request that can neither be paid by the Customer nor confirmed by a retry; committing this setup while still refusing confirmation keeps the unpaid gate side-effect-free for the Revision and Order lifecycle while letting the Manager retry after payment. The throw is deferred past `uow.run` because the transaction wrapper rolls back on error.
+**Reason:** a free-eligible request can reach confirmation after the 30-day Revision Window closed or after another confirmation spent the entitlement, and its stored `fee_required` is still false with no invoice. Throwing inside the transaction would roll back the fee-required flip, frozen assessment, and `invoice.ensure` work, leaving a request that can neither be paid by the Customer nor confirmed by a retry; committing this setup while still refusing confirmation keeps the unpaid gate side-effect-free for the Revision and Order lifecycle while letting the Manager retry after payment. The throw is deferred past `uow.run` because the transaction wrapper rolls back on error, and `rethrow: false` lets a link failure remain logged rather than replacing the unpaid outcome.
 
-**Rejected alternative:** throw `REVISION_FEE_UNPAID` directly inside the transaction. Rejected because rollback would erase the fee-required state and payment artifacts the Customer needs to pay for a request that became fee-required only at confirmation. Deferring invoice and payment-message creation to a separate job after rollback was also rejected because a failed enqueue would leave a fee-required request with no payable invoice or message.
+**Rejected alternative:** throw `REVISION_FEE_UNPAID` directly inside the transaction. Rejected because rollback would erase the fee-required state, frozen fee, and payment/ensure work the Customer needs to pay for a request that became fee-required only at confirmation. Deferring invoice and payment-message creation to a separate job after rollback was also rejected because a failed enqueue would leave a fee-required request with no payable invoice or message.
 
 ## Confirmation re-checks free eligibility in-transaction and falls through to the fee path
 
@@ -221,14 +225,14 @@ The existing deliverable upload form and route accept an In Revision Order only 
 **Type:** decision
 **Status:** active
 **Evidence:** inferred
-**Source:** dev/specs/spec-06.md user stories and Implementation Decisions ("Gate behavior and lifecycle separation", "Modules and ownership"); dev/tickets/spec-06/ticket-03.md; `src/app/operations/index.ts` (`confirmRevision`, `scheduleRevisionFeePayment`, `attemptMessage`); tests/tdd/spec-06-ticket-03-test-02.ts, tests/tdd/spec-06-ticket-03-test-03.ts; commits b7137a0 and 1747048
+**Source:** dev/specs/spec-06.md user stories and Implementation Decisions ("Gate behavior and lifecycle separation", "Modules and ownership"); dev/specs/spec-08.md Implementation Decisions ("Invoicing and recovery"); dev/tickets/spec-06/ticket-03.md, dev/tickets/spec-08/ticket-07.md; `src/app/operations/index.ts` (`confirmRevision`, `runInvoiceEnsure`, `attemptInvoiceEnsure`, `attemptMessage`); tests/tdd/spec-06-ticket-03-test-02.ts, tests/tdd/spec-06-ticket-03-test-03.ts, tests/tdd/spec-08-ticket-07-test-04.ts; commits b7137a0, 1747048, and cad0972
 **Revisit when:** each confirmation is expected to enqueue a fresh fee-message job, or the fee message resend gains durable retry semantics
 
-`confirmRevision` still schedules the `invoice:<invoiceId>:send` job through `scheduleRevisionFeePayment` inside its UnitOfWork transaction, but captures the returned OutgoingMessage payload, and after the transaction commits and only when `unpaid` is true calls `attemptMessage(payload)` before throwing `REVISION_FEE_UNPAID`. `attemptMessage` catches send errors and logs `notification_immediate_failed`, so a Telegram failure does not replace the unpaid error. No new invoice or Payment row is created; the resend reuses the existing per-request Revision Fee invoice link and message.
+`confirmRevision` schedules `invoice.ensure` inside its UnitOfWork transaction, captures the payload, and after the transaction commits and only when `unpaid` is true calls `attemptInvoiceEnsure(payload, { rethrow: false })` before throwing `REVISION_FEE_UNPAID`. `runInvoiceEnsure` finds the existing per-request invoice, schedules its payment message with key `invoice:revision_fee:<requestId>:send`, and returns that message; `attemptInvoiceEnsure` attempts it immediately through `attemptMessage`, which catches send errors and logs `notification_immediate_failed`, so a Telegram failure does not replace the unpaid error. No new invoice or Payment row is created; the resend reuses the existing per-request Revision Fee invoice link and message.
 
-**Reason:** confirmation after a fee refund must visibly re-send the existing fee message without duplicating the invoice, Payment, or per-invoice scheduler state. The stored payment message was originally sent through a deduped invoice job keyed to the invoice, so rescheduling alone cannot deliver fresh after a prior send; an immediate post-commit attempt makes the rejected confirmation actually resend it. Keeping the send after commit and outside the rollback means an external Telegram call cannot undo or block the committed fee setup and unpaid outcome, matching the other immediate-send paths. The trade-off is that this resend is best-effort and not durably retried: if Telegram fails after commit, only an existing pending job can retry, or the Manager or Customer must trigger the action again.
+**Reason:** confirmation after a fee refund must visibly re-send the existing fee message without duplicating the invoice, Payment, or per-request scheduler state. The stored payment message job is deduped by the request-keyed message key, so scheduling alone cannot deliver fresh after a prior send; an immediate post-commit attempt makes the rejected confirmation actually resend it. Keeping the send after commit and outside the rollback means an external Telegram call cannot undo or block the committed fee setup and unpaid outcome, matching the other immediate-send paths. The trade-off is that this resend is best-effort and not durably retried beyond the pending ensure/message jobs: if Telegram fails after commit, the Manager or Customer must trigger the action again.
 
-**Rejected alternative:** rely only on rescheduling the deduped `invoice:<invoiceId>:send` job, or mint a per-confirmation dedupe key or durable job row. Relying only on the stable key leaves the Customer without a new message once the original job ran; a fresh key or row adds scheduler state for a resend and needs lifecycle cleanup. Sending inside the transaction or turning a send failure into a different error was also rejected because the unpaid gate and committed fee artifacts must stand even when Telegram is temporarily unavailable, and a transaction rollback cannot undo an external send.
+**Rejected alternative:** rely only on rescheduling the deduped `invoice:revision_fee:<requestId>:send` job, or mint a per-confirmation dedupe key or durable job row. Relying only on the stable key leaves the Customer without a new message once the original job ran; a fresh key or row adds scheduler state for a resend and needs lifecycle cleanup. Sending inside the transaction or turning a send failure into a different error was also rejected because the unpaid gate and committed fee artifacts must stand even when Telegram is temporarily unavailable, and a transaction rollback cannot undo an external send.
 
 ## Incomplete stored Revision Fee assessment is priced at confirmation instead of rejected
 
@@ -236,14 +240,14 @@ The existing deliverable upload form and route accept an In Revision Order only 
 **Type:** workaround
 **Status:** active
 **Evidence:** inferred
-**Source:** dev/specs/spec-08.md Implementation Decisions ("Revision Fee assessment"); dev/tickets/spec-08/ticket-01.md; `src/modules/revisions/index.ts` (`assessFee`, `markFeeRequired`, `confirmFee`); `src/db/migrations/0002_price_versions.sql` (`revision_requests_fee_check`, `revision_fee_immutable_trigger`); commit 72ac743
+**Source:** dev/specs/spec-08.md Implementation Decisions ("Revision Fee assessment"); dev/tickets/spec-08/ticket-01.md, dev/tickets/spec-08/ticket-07.md; `src/modules/revisions/index.ts` (`assessFee`, `markFeeRequired`, `confirmFee`); `src/app/adapters/postgres.ts` (`lockCurrentForShare`); `src/db/migrations/0002_price_versions.sql` (`revision_requests_fee_check`, `revision_fee_immutable_trigger`); commits 72ac743 and cad0972
 **Revisit when:** every stored fee-required request is guaranteed assessed and validated before confirmation, or an incomplete assessment must fail rather than be priced at the current version
 
 New assessments in `submit` and `markFeeRequired` freeze `feeStars` and `feeVersion` from
 the current Pricing pointer together with `feeRequired`. `confirmFee` keeps the stored pair
 only when `feeRequired` is true and both values are positive integers; otherwise it calls
-`assessFee(clock.now())` and writes the current Revision Fee and version with
-`feeRequired: true`. Production migration 0002 backfills existing `fee_required` requests to
+`assessFee()` (through `Pricing.assessRevisionFee`) and writes the current Revision Fee and
+version with `feeRequired: true`. Production migration 0002 backfills existing `fee_required` requests to
 100 Stars and version 1, adds a CHECK that requires a positive fee and version exactly when
 required, and blocks later changes once required; earlier Revisions harnesses do not enforce
 that invariant and can still present a fee-required request lacking the new fields.
@@ -260,4 +264,154 @@ confirmation rather than raising an invariant error.
 hard-code 100 Stars and version 1 as the fallback. Throwing would require rewriting earlier
 harnesses and could block a legitimate legacy request; hard-coding version 1 would ignore the
 configured pointer and mask corrupted data while duplicating the migration seed in code.
+
+## Revision Fee stays unassessed while free-eligible and free confirmation does not read Pricing
+
+**Id:** 034253ca-a59a-4751-9b1c-cbcd1334b18d
+**Type:** decision
+**Status:** active
+**Evidence:** inferred
+**Source:** dev/specs/spec-08.md user stories 16–18 and Implementation Decisions ("Revision Fee assessment"); dev/tickets/spec-08/ticket-07.md; `src/modules/revisions/index.ts` (`submit`, `updateContent`, `markFeeRequired`, `confirmFree`, `confirmFee`, `assessFee`); `src/modules/ordering/index.ts` (`Pricing.assessRevisionFee`); tests/tdd/spec-08-ticket-07-test-01.ts, tests/tdd/spec-08-ticket-07-test-02.ts, tests/tdd/spec-08-ticket-07-test-03.ts; commits 6ff6efb and cad0972
+**Revisit when:** free eligibility must be priced before confirmation, or edits and time passing can change an already-determined Revision Fee
+
+`Revisions.submit` evaluates `feeRequiredAt(orderId, clock.now())`; only when it is true does it call
+`Pricing.assessRevisionFee` and store `feeRequired: true` with `feeStars` and `feeVersion` together.
+An eligible request stores `feeRequired: false` with both fee fields null. `updateContent` text and
+`.docx` edits, time passing, and free-eligibility checks do not assess a fee; at exactly 30 × 24
+hours from first release an unspent entitlement still confirms free, spends the entitlement, and
+reads no Pricing events even when the pointer is missing. `markFeeRequired` is the first assessment
+on the confirmation path after eligibility fails.
+
+**Reason:** spec-08 separates free eligibility from chargeable requests: a free request should never
+show or lock a fee it does not owe, and only the first chargeable submission or confirmation
+attempt should freeze one. Deferring assessment keeps the free path independent of Pricing and
+prevents edits, window expiry, or price publication from repricing a request. Free confirmation
+spends the entitlement inside its transaction only after the boundary check succeeds.
+
+**Rejected alternative:** assess the Revision Fee for every submission, even while free-eligible, or
+reassess on edits or confirmation. Early assessment would price free requests and make the free path
+depend on a current Pricing pointer; reassessment would let a publication change what the same
+request owes after its fee was first fixed.
+
+## Revision Fee assessment locks the price pointer FOR SHARE and fails closed without it
+
+**Id:** 681f4557-d299-4243-a4e0-60526e6718d0
+**Type:** decision
+**Status:** active
+**Evidence:** inferred
+**Source:** dev/specs/spec-08.md Implementation Decisions ("Revision Fee assessment", "Invoicing and recovery"); dev/tickets/spec-08/ticket-07.md; `src/modules/ordering/index.ts` (`PricingRepository.lockCurrentForShare`, `Pricing.assessRevisionFee`); `src/app/adapters/postgres.ts` (`lockCurrentForShare`); `src/modules/revisions/index.ts` (`assessFee`); `src/app/operations/index.ts` (`handleRevisionIntakeMessage`, `confirmRevision`); tests/tdd/spec-08-ticket-07-test-02.ts, tests/tdd/spec-08-ticket-07-test-03.ts; commits 6ff6efb and cad0972
+**Revisit when:** price version rows become mutable, publication stops locking the pointer FOR UPDATE, or another price reader joins a multi-row transaction
+
+`Pricing.assessRevisionFee` calls `repository.lockCurrentForShare()` when present and otherwise
+`repository.getCurrent()`, then returns the pointer version's `revisionFee` and `version`. The
+PostgreSQL adapter takes `SELECT ... FOR SHARE` on the `price_current` pointer and reads the
+immutable `price_versions` row it names in a following statement. A missing pointer throws
+`PRICING_UNAVAILABLE` (`قیمت‌ها در دسترس نیستند.`); `Revisions.assessFee` delegates to it, and the
+intake transaction rolls back the new request, assessment, and `invoice.ensure` work while sending
+that Persian reply. Previously assessed fees and free confirmation do not call it.
+
+**Reason:** publication locks the pointer `FOR UPDATE`, so taking `FOR SHARE` during assessment holds
+off publication until the assessment commits without serializing concurrent Customers or requests.
+Reading the version row after locking the pointer ensures `feeStars` and `feeVersion` come from the
+version named by the locked pointer at READ COMMITTED, the same guarantee used for binding a quote.
+Spec-08 forbids substituting initial rates when the current list is missing, so failure is explicit
+rather than falling back to 100 Stars or version 1.
+
+**Rejected alternative:** read the current pointer unlocked, lock the pointer `FOR UPDATE`, or fall
+back to static version 1 when it is missing. An unlocked read could race publication and freeze a
+version that was no longer current when the request committed; exclusive locks would serialize
+unrelated assessments; a fallback would price a new obligation at stale rates.
+
+## Revision intake and confirmation lock conversation, Order, and Revision Request through optional seams
+
+**Id:** 3eb6fb8f-a283-44aa-8650-2989e532ef12
+**Type:** decision
+**Type:** workaround
+**Status:** active
+**Evidence:** inferred
+**Source:** dev/specs/spec-08.md Implementation Decisions ("Customer choice and binding", "Revision Fee assessment"); dev/tickets/spec-08/ticket-07.md; `src/app/operations/index.ts` (`handleRevisionIntakeMessage`, `confirmRevision`); `src/modules/revisions/index.ts` (`RevisionsRepository.lockById`, `lockActiveForOrder`, `getLockedRequest`, `getActiveForUpdate`, mutations); `src/modules/ordering/index.ts` (`Orders.lock`); `src/app/adapters/postgres.ts` (`lockById`, `lockActiveForOrder`); tests/tdd/spec-08-ticket-07-harness.ts; commits 6ff6efb and cad0972
+**Revisit when:** earlier ticket fakes supply lock methods, or revision mutations stop reading before conditional writes
+
+`Operations.handleRevisionIntakeMessage` opens one transaction that locks the chat's conversation
+via optional `conversations.lock`, locks the Order via optional `orders.lock` (falling back to
+`orders.get`), and resolves or updates the Revision Request; `confirmRevision` locks the Order through
+`orders.lock` before confirming a free or fee path. `Revisions` reads and writes requests through
+optional `repository.lockById` / `lockActiveForOrder` when implemented (falling back to `getById` /
+`findActiveForOrder`) for submit, content edits, withdraw, `markFeeRequired`, `confirmFree`,
+`confirmFee`, `markDeadlineMissed`, and fulfil. Thus the lock order is conversation → Order →
+Revision Request, followed by the `FOR SHARE` price pointer read during assessment.
+
+**Reason:** two verified chats can target the same Draft, and edits, withdrawal, confirmation, or
+deadline marking can race on one request or Order; locking the conversation, then Order, then
+Revision Request serializes those paths without deadlocking the existing binding flow that takes
+conversation and Order locks first. Earlier spec-05/06 fakes implement only non-locking reads, so
+keeping the lock methods optional preserves those seams while PostgreSQL supplies
+`SELECT ... FOR UPDATE`. The trade-off is that adapters omitting the methods get only the existing
+conditional writes and sequential test behavior, not row locks.
+
+**Rejected alternative:** require lock methods on every repository and conversation adapter and
+update all earlier fakes, or rely on unlocked reads plus conditional updates alone. Requiring the
+methods rewrites earlier tickets' seams for this ticket; unlocked reads cannot protect the
+active-request check or the assessment read-check-write sequence from a concurrent editor.
+
+## Revision Fee assessment commits durable invoice.ensure instead of rolling back the Submitted request
+
+**Id:** d90f35ec-564d-46cd-874d-000543caa04d
+**Type:** decision
+**Status:** active
+**Evidence:** inferred
+**Source:** dev/specs/spec-08.md Implementation Decisions ("Revision Fee assessment", "Invoicing and recovery"); dev/tickets/spec-08/ticket-07.md; `src/app/operations/index.ts` (`buildRevisionFeeInvoiceEnsurePayload`, `scheduleInvoiceEnsure`, `attemptInvoiceEnsure`, `runInvoiceEnsure`, `handleRevisionIntakeMessage`, `payRevisionFee`, `confirmRevision`); `src/modules/revisions/index.ts`; tests/tdd/spec-08-ticket-07-test-02.ts, tests/tdd/spec-08-ticket-07-test-04.ts, tests/tdd/spec-05-ticket-02-test-01.ts; commits 6ff6efb and cad0972
+**Revisit when:** link creation moves back inside the submission transaction, or a chargeable submission stops needing recoverable invoice work
+
+Chargeable submission and unpaid confirmation schedule `invoice.ensure` inside their transaction
+with dedupe key `invoice:revision_fee:<requestId>:ensure`, `runAt` equal to the Clock, and the
+eight-attempt five-second job policy. The payload carries `orderId`, `purpose: "revision_fee"`, the
+required `revisionRequestId`, a generated `invoiceId`, `chatId`, and message key
+`invoice:revision_fee:<requestId>:send`. If scheduling throws inside the transaction, the request,
+assessment, and job roll back and Telegram is not called. After commit `attemptInvoiceEnsure` runs:
+intake and the Customer pay action pass `{ rethrow: true }`, while unpaid confirmation passes
+`{ rethrow: false }`. If link creation or invoice insertion fails after commit, the Submitted
+request, frozen fee, and pending job remain and a due retry creates or reuses one winning invoice;
+the earlier spec-05 link-failure test now expects committed request plus job instead of rollback.
+
+**Reason:** spec-08 requires `invoice.ensure` to be queued in the assessment transaction and
+attempted only after commit. Telegram link creation cannot be atomic with the database transaction,
+so rolling the request back on a post-commit Telegram failure discarded the frozen assessment and
+recovery work; keeping the job recovers the same 125-Star link across edits, restart, and a missing
+Pricing pointer. Scheduling inside the transaction still rolls back when no job was committed.
+Rethrowing on intake and pay preserves their caller-visible failure, while swallowing on unpaid
+confirmation keeps `REVISION_FEE_UNPAID` as the Manager-visible outcome.
+
+**Rejected alternative:** keep the former synchronous `ensureInvoice` inside the submission
+transaction and roll back the Submitted request when the link fails. Rejected because an external
+Telegram failure undid the request, frozen fee, and durable recovery work; scheduling only after
+commit without a committed job or attempting once would lose recovery if the process stops.
+
+## Frozen Revision Fee governs confirmation and pre-checkout amount checks
+
+**Id:** 4cbea830-875e-4695-8456-9d63cd84b06f
+**Type:** decision
+**Status:** active
+**Evidence:** inferred
+**Source:** dev/specs/spec-08.md user stories 17–19 and Implementation Decisions ("Revision Fee assessment", "Invoicing and recovery"); dev/tickets/spec-08/ticket-07.md; `src/app/operations/index.ts` (`confirmRevision`, `handlePreCheckout`, `revisionFeeStatusText`); tests/tdd/spec-08-ticket-07-test-03.ts, tests/tdd/spec-08-ticket-07-test-04.ts; commits 6ff6efb and cad0972
+**Revisit when:** Revision Fee can change after assessment, or Payments gains a request-scoped amount check used by confirmation
+
+`confirmRevision` treats the fee path as unpaid unless `payments.findApplied({ orderId, purpose:
+"revision_fee", revisionRequestId })` returns a Payment whose `amountStars` equals the request's
+frozen `feeStars`; a request-scoped Payment with another amount still returns `REVISION_FEE_UNPAID`.
+After request ownership and Submitted/feeRequired checks, pre-checkout requires a positive integer
+`revision.feeStars` equal to both `invoice.amountStars` and the observed `update.totalAmount`, else
+rejects with the amount-mismatch message. Revision Fee status text renders the request's frozen
+`feeStars` rather than a constant 100.
+
+**Reason:** the Manager-published Revision Fee is fixed on the request at first assessment, so a
+constant 100 or a fresh Pricing read would block or misprice an obligation after publication,
+restart, or a missing pointer. Comparing the frozen fee with the stored invoice and observed charge
+keeps a corrupt invoice or wrong-amount charge from passing the last pre-checkout gate, and checking
+the applied Payment amount keeps an unrelated or mismatched payment from satisfying confirmation.
+
+**Rejected alternative:** keep the fixed 100-Star constant, read current Pricing at confirmation or
+pre-checkout, or trust the stored invoice amount or any applied request-scoped Payment. Each would
+either reprice a frozen obligation, authorize a mismatched charge, or let a wrong-amount Payment
+pass the paid gate.
 

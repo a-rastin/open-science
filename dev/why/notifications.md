@@ -10,31 +10,31 @@ name: notifications.md
 **Type:** decision
 **Status:** active
 **Evidence:** inferred
-**Source:** dev/specs/spec-04.md user stories 14–15 and Implementation Decisions ("First readiness", "Final Payment invoice and pre-checkout"); dev/specs/spec-05.md user stories 25–26 and Implementation Decisions ("Submission and fee invoice"); dev/specs/spec-08.md Implementation Decisions ("Invoicing and recovery"); dev/system-design.md §8.1 and job table; `src/app/operations/index.ts` (`uploadDeliverable`, `resendFinalPayment`, `runInvoiceEnsure`, `attemptInvoiceEnsure`, `ensureRevisionFeeInvoice`, `scheduleRevisionFeePayment`, `attemptMessage`, `handleJob`, `TELEGRAM_MESSAGE_JOB`); `src/modules/notifications/index.ts`; tests/tdd/spec-04-ticket-02-test-03.ts, tests/tdd/spec-05-ticket-02-test-02.ts, tests/tdd/spec-08-ticket-06-test-01.ts; commits 1638e74, 250b475, and 8b4a9ed
+**Source:** dev/specs/spec-04.md user stories 14–15 and Implementation Decisions ("First readiness", "Final Payment invoice and pre-checkout"); dev/specs/spec-05.md user stories 25–26 and Implementation Decisions ("Submission and fee invoice"); dev/specs/spec-08.md Implementation Decisions ("Invoicing and recovery"); dev/tickets/spec-08/ticket-07.md; dev/system-design.md §8.1 and job table; `src/app/operations/index.ts` (`uploadDeliverable`, `resendFinalPayment`, `buildRevisionFeeInvoiceEnsurePayload`, `scheduleInvoiceEnsure`, `runInvoiceEnsure`, `attemptInvoiceEnsure`, `attemptMessage`, `handleJob`, `TELEGRAM_MESSAGE_JOB`); `src/modules/notifications/index.ts`; tests/tdd/spec-04-ticket-02-test-03.ts, tests/tdd/spec-05-ticket-02-test-02.ts, tests/tdd/spec-08-ticket-06-test-01.ts, tests/tdd/spec-08-ticket-07-test-02.ts, tests/tdd/spec-08-ticket-07-test-04.ts; commits 1638e74, 250b475, 8b4a9ed, and cad0972
 **Revisit when:** the scheduler can dispatch a job immediately and report its outcome, or messages no longer need both an immediate attempt and a durable record
 
-First readiness now commits an `invoice.ensure` job inside the upload transaction and attempts
-it after commit through `attemptInvoiceEnsure`. Once `runInvoiceEnsure` has the winning Final
-Payment invoice it schedules `telegram.send_message` at `clock.now()` with dedupe key
-`order:<orderId>:ready` carrying the combined ready notice and payment action, then
-`attemptInvoiceEnsure` sends that payload directly once. Resending Final Payment from
-`سفارش‌های من` schedules `invoice.ensure` with a fresh message key and attempts the resulting
-payment message after commit. The Revision Fee payment message keeps the earlier pattern:
-`scheduleRevisionFeePayment` schedules `invoice:<invoiceId>:send` inside the submission or pay
-transaction and `attemptMessage` sends it after commit. Immediate send failures are logged as
-`notification_immediate_failed` and swallowed, leaving the scheduled job pending so the
-scheduler can retry it; `handleJob` dispatches a due `telegram.send_message` job to the
+First readiness and Revision Fee assessment schedule `invoice.ensure` inside their transaction
+and attempt it after commit through `attemptInvoiceEnsure`. Once `runInvoiceEnsure` has the
+winning invoice it schedules `telegram.send_message` carrying the outgoing message and attempts
+that returned message directly once through `attemptMessage`. For Final Payment the message uses
+dedupe key `order:<orderId>:ready` on first readiness (combined ready notice and payment action)
+or a fresh resend key for `سفارش‌های من`; Revision Fee uses
+`invoice:revision_fee:<requestId>:send`. Chargeable submission, unpaid confirmation, and the
+Customer pay action schedule `invoice.ensure` in their transaction. Immediate send failures are
+logged as `notification_immediate_failed` and swallowed, leaving the scheduled job pending so
+the scheduler can retry it; `handleJob` dispatches a due `telegram.send_message` job to the
 Gateway.
 
 **Reason:** the ready notice must not wait for the Deadline or for the scheduler to next poll,
-but a failure after the upload transaction commits must not lose the notice or the payment
-action. Enqueuing `invoice.ensure` in the readiness transaction makes the durable recovery work
-atomic with the readiness transition, and the link-dependent message job is enqueued in the
-transaction that records the invoice; the direct attempt gives immediate delivery. The dedupe
-keys keep repeated triggers, retries, or payment requests from creating a second pending job.
-Swallowing an immediate message error is what preserves the committed order state and lets the
-durable job own retries; the upload's `attemptInvoiceEnsure` still rethrows post-commit failure
-to its caller, as recorded in `payments.md`.
+but a failure after the upload or assessment transaction commits must not lose the notice or the
+payment action. Enqueuing `invoice.ensure` in the readiness or assessment transaction makes the
+durable recovery work atomic with that transition, and the link-dependent message job is
+enqueued in the transaction that records the invoice; the direct attempt gives immediate
+delivery. The dedupe keys keep repeated triggers, retries, or payment requests from creating a
+second pending job. Swallowing an immediate message error is what preserves the committed
+request or order state and lets the durable job own retries; upload, submission, and pay still
+rethrow post-commit failure to their caller while unpaid confirmation swallows it, as recorded
+in `payments.md` and `revisions.md`.
 
 **Rejected alternative:** send directly without scheduling a job, or only schedule a job for the
 scheduler to deliver later. The first loses the notice permanently if Telegram fails after
@@ -74,16 +74,17 @@ though readiness commits.
 **Type:** constraint
 **Status:** open
 **Evidence:** inferred
-**Source:** `src/app/operations/index.ts` (`attemptMessage`, `attemptInvoiceEnsure`, `uploadDeliverable`, `resendFinalPayment`, `handleJob`, `OperationsScope.scheduler`); tests/tdd/spec-04-ticket-02-test-03.ts, tests/tdd/spec-08-ticket-04-test-02.ts; dev/system-design.md JobScheduler interface; commit 3ff40cf
+**Source:** `src/app/operations/index.ts` (`attemptMessage`, `attemptInvoiceEnsure`, `uploadDeliverable`, `resendFinalPayment`, `buildRevisionFeeInvoiceEnsurePayload`, `handleJob`, `OperationsScope.scheduler`); tests/tdd/spec-04-ticket-02-test-03.ts, tests/tdd/spec-08-ticket-04-test-02.ts, tests/tdd/spec-08-ticket-07-test-04.ts; dev/specs/spec-08.md Implementation Decisions ("Invoicing and recovery"); dev/system-design.md JobScheduler interface; commits 3ff40cf and cad0972
 **Revisit when:** the scheduler seam exposes completion or cancellation for a job, or immediate delivery is routed through the scheduler runner instead of a direct Gateway call
 
 `attemptMessage` sends through the Gateway directly, and the scheduler seam in
 `OperationsScope` exposes only `schedule`. A successful immediate send therefore leaves the
-scheduled `order:<orderId>:ready` or `invoice:<invoiceId>:send` job pending; if the scheduler
-later runs that job, `handleJob` sends the same payload a second time. The ticket-04 Deposit
-recovery path repeats the pattern: `attemptInvoiceEnsure` enqueues the payment message and also
-sends it directly, leaving that message job pending too. The ticket tests cover immediate success
-without running due jobs and retry after immediate failure.
+scheduled `order:<orderId>:ready`, `invoice:revision_fee:<requestId>:send`, or fresh Final Payment
+resend job pending; if the scheduler later runs that job, `handleJob` sends the same payload a
+second time. Deposit, Final Payment, and Revision Fee recovery paths repeat the pattern through
+`attemptInvoiceEnsure` (enqueues the payment message and also sends it directly), leaving that
+message job pending too. The ticket tests cover immediate success without running due jobs and
+retry after immediate failure.
 
 **Open question:** whether at-least-once duplicate delivery of the ready notice, Final Payment,
 Revision Fee, and Deposit payment messages is acceptable, or a successful immediate attempt must
@@ -95,12 +96,12 @@ complete the durable job so a later scheduler run is a no-op.
 **Type:** decision
 **Status:** active
 **Evidence:** inferred
-**Source:** dev/specs/spec-08.md user story 15 and Implementation Decisions ("Invoicing and recovery"); dev/tickets/spec-08/ticket-06.md; `src/app/operations/index.ts` (`InvoiceEnsurePayload`, `buildFinalPaymentInvoiceEnsurePayload`, `invoiceEnsureMessage`, `scheduleInvoicePaymentMessage`, `uploadDeliverable`, `resendFinalPayment`, `runInvoiceEnsure`); `src/modules/notifications/index.ts` (`readyNotice`, `finalPaymentMessage`); tests/tdd/spec-08-ticket-06-test-01.ts, tests/tdd/spec-08-ticket-06-test-02.ts, tests/tdd/spec-08-ticket-06-test-03.ts, tests/tdd/spec-08-ticket-06-test-04.ts; commit 8b4a9ed
+**Source:** dev/specs/spec-08.md user story 15 and Implementation Decisions ("Invoicing and recovery"); dev/tickets/spec-08/ticket-06.md, dev/tickets/spec-08/ticket-07.md; `src/app/operations/index.ts` (`InvoiceEnsurePayload`, `buildFinalPaymentInvoiceEnsurePayload`, `invoiceEnsureMessage`, `scheduleInvoicePaymentMessage`, `uploadDeliverable`, `resendFinalPayment`, `runInvoiceEnsure`); `src/modules/notifications/index.ts` (`readyNotice`, `finalPaymentMessage`); tests/tdd/spec-08-ticket-06-test-01.ts, tests/tdd/spec-08-ticket-06-test-02.ts, tests/tdd/spec-08-ticket-06-test-03.ts, tests/tdd/spec-08-ticket-06-test-04.ts; commits 8b4a9ed and cad0972
 **Revisit when:** first readiness and deliberate resends stop sharing `invoice.ensure`, or the ready notice and Final Payment action become separate messages or keys
 
-`InvoiceEnsurePayload` is shared by Deposit and Final Payment and carries an optional
-`readyNotice` flag. `buildFinalPaymentInvoiceEnsurePayload(orderId, chatId, freshMessageKey)`
-uses `messageKey: order:<orderId>:ready` with `readyNotice: true` for first readiness and
+`InvoiceEnsurePayload` is shared by Deposit, Final Payment, and Revision Fee and carries an
+optional `readyNotice` flag (Revision Fee instead requires `revisionRequestId`).
+`buildFinalPaymentInvoiceEnsurePayload(orderId, chatId, freshMessageKey)` uses `messageKey: order:<orderId>:ready` with `readyNotice: true` for first readiness and
 `messageKey: invoice:<invoiceId>:resend:<nextId>` with `readyNotice: false` for a deliberate
 resend. For Final Payment, `invoiceEnsureMessage` returns `readyNotice(invoice)` (the ready
 notice text with the frozen amount and the `پرداخت تسویه` button) when the flag is true, and
