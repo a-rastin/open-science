@@ -490,10 +490,52 @@ export function createPaymentsRepository(db: Queryable): PaymentsRepository {
       );
     },
 
+    async insertInvoiceOrGetExisting(invoice) {
+      const inserted = await db.query(
+        `INSERT INTO invoices (${INVOICE_COLUMNS}) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+         ON CONFLICT DO NOTHING RETURNING ${INVOICE_COLUMNS}`,
+        invoiceParams(invoice),
+      );
+      if (inserted.rows[0]) {
+        return { inserted: true, invoice: mapInvoice(inserted.rows[0]) };
+      }
+      const condition = await targetCondition(
+        {
+          orderId: invoice.orderId,
+          purpose: invoice.purpose,
+          revisionRequestId: invoice.revisionRequestId,
+        },
+        1,
+      );
+      const existing = await db.query(
+        `SELECT ${INVOICE_COLUMNS} FROM invoices WHERE ${condition.sql} LIMIT 1`,
+        condition.params,
+      );
+      const row =
+        existing.rows[0] ??
+        (
+          await db.query(
+            `SELECT ${INVOICE_COLUMNS} FROM invoices WHERE payload=$1 LIMIT 1`,
+            [invoice.payload],
+          )
+        ).rows[0];
+      if (!row) throw new Error("Invoice insert conflict could not be resolved");
+      return { inserted: false, invoice: mapInvoice(row) };
+    },
+
     async getInvoiceForTarget(target) {
       const condition = await targetCondition(target, 1);
       const result = await db.query(
         `SELECT ${INVOICE_COLUMNS} FROM invoices WHERE ${condition.sql} LIMIT 1`,
+        condition.params,
+      );
+      return result.rows[0] ? mapInvoice(result.rows[0]) : null;
+    },
+
+    async findInvoiceForTargetForUpdate(target) {
+      const condition = await targetCondition(target, 1);
+      const result = await db.query(
+        `SELECT ${INVOICE_COLUMNS} FROM invoices WHERE ${condition.sql} LIMIT 1 FOR UPDATE`,
         condition.params,
       );
       return result.rows[0] ? mapInvoice(result.rows[0]) : null;
@@ -971,7 +1013,18 @@ export async function scheduleJob(
   await db.query(
     `INSERT INTO jobs (id, kind, dedupe_key, payload, run_at, status, attempts, max_attempts, created_at, updated_at)
      VALUES ($1,$2,$3,$4::jsonb,$5,'pending',0,$6,$7,$7)
-     ON CONFLICT (dedupe_key) DO NOTHING`,
+     ON CONFLICT (dedupe_key) DO UPDATE SET
+       kind=EXCLUDED.kind,
+       payload=EXCLUDED.payload,
+       run_at=EXCLUDED.run_at,
+       status='pending',
+       attempts=0,
+       max_attempts=EXCLUDED.max_attempts,
+       last_error=NULL,
+       completed_at=NULL,
+       locked_until=NULL,
+       updated_at=EXCLUDED.updated_at
+     WHERE jobs.status='failed'`,
     [
       randomUUID(),
       job.kind,

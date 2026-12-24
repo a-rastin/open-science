@@ -9,7 +9,13 @@ import {
   type Order,
   type Orders,
 } from "../../modules/ordering/index";
-import { ensureInvoice, type Invoice, type Payments } from "../../modules/payments/index";
+import {
+  INVOICE_CURRENCY,
+  ensureInvoice,
+  invoicePayload,
+  type Invoice,
+  type Payments,
+} from "../../modules/payments/index";
 import type {
   DeliverableVersion,
   Deliverables,
@@ -203,6 +209,18 @@ const REVISION_NOT_CONFIRMABLE_MESSAGE =
   "این درخواست بازنگری در وضعیت فعلی قابل تأیید نیست.";
 const REVISION_FEE_UNPAID_MESSAGE =
   "هزینهٔ بازنگری این درخواست پرداخت نشده است؛ لطفاً پس از پرداخت مشتری دوباره تلاش کنید.";
+const DEPOSIT_INVOICE_LABEL = "پیش‌پرداخت نگارش پروپوزال";
+const DEPOSIT_PAYMENT_MESSAGE_TEXT =
+  "پیش‌پرداخت سفارش شما آمادهٔ پرداخت است.";
+const DEPOSIT_PAYMENT_BUTTON_LABEL = "پرداخت پیش‌پرداخت";
+
+interface DepositInvoiceEnsurePayload {
+  orderId: string;
+  purpose: "deposit";
+  invoiceId: string;
+  chatId: string;
+  messageKey: string;
+}
 const REVISION_FULFIL_NOT_EDITABLE_MESSAGE =
   "برای بارگذاری بستهٔ تحویل بازنگری، درخواست بازنگری تأییدشده لازم است.";
 const REVISION_EDIT_LABEL = "ویرایش درخواست بازنگری";
@@ -550,19 +568,6 @@ export function createOperations({
     });
   }
 
-  async function ensureDepositInvoice(order: Order & { depositStars: number }): Promise<Invoice> {
-    return uow.run((scope) =>
-      ensureInvoice({
-        payments: scope.payments,
-        gateway,
-        idSource,
-        target: { orderId: order.id, purpose: "deposit" },
-        amountStars: order.depositStars,
-        label: "پیش‌پرداخت نگارش پروپوزال",
-      }),
-    );
-  }
-
   async function attemptMessage(payload: OutgoingMessage) {
     try {
       await gateway.sendMessage(payload);
@@ -576,6 +581,185 @@ export function createOperations({
   }
 
   const TELEGRAM_MESSAGE_JOB = { maxAttempts: 8, backoffMs: 5_000 } as const;
+  const INVOICE_ENSURE_JOB = { maxAttempts: 8, backoffMs: 5_000 } as const;
+
+  function depositPaymentMessage(chatId: string, invoice: Invoice): OutgoingMessage {
+    return {
+      chatId,
+      text: DEPOSIT_PAYMENT_MESSAGE_TEXT,
+      replyMarkup: {
+        inline_keyboard: [
+          [
+            {
+              text: DEPOSIT_PAYMENT_BUTTON_LABEL,
+              url: invoice.telegramInvoiceLink,
+            },
+          ],
+        ],
+      },
+    };
+  }
+
+  function buildDepositInvoiceEnsurePayload(
+    orderId: string,
+    chatId: string,
+    freshMessageKey: boolean,
+  ): DepositInvoiceEnsurePayload {
+    const invoiceId = idSource.next();
+    const messageKey = freshMessageKey
+      ? `invoice:${invoiceId}:resend:${idSource.next()}`
+      : `invoice:${invoiceId}:send`;
+    return { orderId, purpose: "deposit", invoiceId, chatId, messageKey };
+  }
+
+  function scheduleDepositInvoiceEnsure(
+    scope: OperationsScope,
+    payload: DepositInvoiceEnsurePayload,
+  ): Promise<void> {
+    return scope.scheduler.schedule({
+      kind: "invoice.ensure",
+      dedupeKey: `invoice:${payload.purpose}:${payload.orderId}:ensure`,
+      runAt: clock.now(),
+      payload,
+      ...INVOICE_ENSURE_JOB,
+    });
+  }
+
+  async function scheduleDepositPaymentMessage(
+    scope: OperationsScope,
+    invoice: Invoice,
+    dedupeKey: string,
+    message: OutgoingMessage,
+    minimumRunAt?: Date,
+  ): Promise<void> {
+    const base =
+      minimumRunAt && minimumRunAt.getTime() > clock.now().getTime()
+        ? minimumRunAt
+        : clock.now();
+    await scope.scheduler.schedule({
+      kind: "telegram.send_message",
+      dedupeKey,
+      runAt: new Date(base.getTime() + 1),
+      payload: {
+        ...message,
+        invoiceCheck: {
+          orderId: invoice.orderId,
+          invoiceId: invoice.id,
+          purpose: invoice.purpose,
+        },
+      },
+      ...TELEGRAM_MESSAGE_JOB,
+    });
+  }
+
+  async function depositInvoiceTargetEligible(
+    scope: OperationsScope,
+    orderId: string,
+  ): Promise<(Order & { depositStars: number }) | null> {
+    const order = await scope.orders.get(orderId);
+    if (!isCompleteDraft(order)) return null;
+    const applied = await scope.payments.findApplied({
+      orderId,
+      purpose: "deposit",
+    });
+    if (applied) return null;
+    return order;
+  }
+
+  async function runInvoiceEnsure(
+    payload: DepositInvoiceEnsurePayload,
+    options: { minimumRunAt?: Date } = {},
+  ): Promise<OutgoingMessage | null> {
+    if (
+      !payload ||
+      payload.purpose !== "deposit" ||
+      typeof payload.orderId !== "string" ||
+      typeof payload.invoiceId !== "string" ||
+      typeof payload.chatId !== "string"
+    ) {
+      throw new Error("Invalid invoice.ensure job payload");
+    }
+    const target = {
+      orderId: payload.orderId,
+      purpose: "deposit" as const,
+    };
+    const encodedPayload = invoicePayload(payload.invoiceId);
+    const messageKey =
+      typeof payload.messageKey === "string" && payload.messageKey.length > 0
+        ? payload.messageKey
+        : `invoice:${payload.invoiceId}:send`;
+
+    const initial = await uow.run(async (scope) => {
+      const order = await depositInvoiceTargetEligible(scope, payload.orderId);
+      if (!order) return null;
+      const existing = await scope.payments.getInvoiceForTargetForUpdate(target);
+      if (!existing) return { order };
+      const message = depositPaymentMessage(payload.chatId, existing);
+      await scheduleDepositPaymentMessage(
+        scope,
+        existing,
+        messageKey,
+        message,
+        options.minimumRunAt,
+      );
+      return { message };
+    });
+    if (!initial) return null;
+    if ("message" in initial) return initial.message ?? null;
+
+    const link = await gateway.createInvoiceLink({
+      currency: INVOICE_CURRENCY,
+      prices: [
+        {
+          label: DEPOSIT_INVOICE_LABEL,
+          amount: initial.order.depositStars,
+        },
+      ],
+      payload: encodedPayload,
+    });
+
+    const finalized = await uow.run(async (scope) => {
+      const order = await depositInvoiceTargetEligible(scope, payload.orderId);
+      if (!order) return null;
+      const existing = await scope.payments.getInvoiceForTargetForUpdate(target);
+      if (existing) return { message: null as OutgoingMessage | null };
+      const result = await scope.payments.createInvoiceIfAbsent({
+        id: payload.invoiceId,
+        target,
+        amountStars: order.depositStars,
+        link,
+        payload: encodedPayload,
+      });
+      if (!result.inserted) return { message: null as OutgoingMessage | null };
+      const message = depositPaymentMessage(payload.chatId, result.invoice);
+      await scheduleDepositPaymentMessage(
+        scope,
+        result.invoice,
+        messageKey,
+        message,
+        options.minimumRunAt,
+      );
+      return { message };
+    });
+    return finalized?.message ?? null;
+  }
+
+  async function attemptInvoiceEnsure(
+    payload: DepositInvoiceEnsurePayload,
+    options: { rethrow: boolean },
+  ): Promise<void> {
+    try {
+      const message = await runInvoiceEnsure(payload);
+      if (message) await attemptMessage(message);
+    } catch (error) {
+      logger?.warn("invoice_ensure_immediate_failed", {
+        module: "payments",
+        operation: "handleJob",
+        error: error instanceof Error ? error : String(error),
+      });
+      if (options.rethrow) throw error;
+    }
+  }
 
   function ensureRevisionFeeInvoice(
     scope: OperationsScope,
@@ -627,27 +811,50 @@ export function createOperations({
       throw new DomainError("ORDER_INCOMPLETE", ORDER_INCOMPLETE_MESSAGE);
     }
 
-    const invoice = await ensureDepositInvoice(order);
-    await send(chatId, "پیش‌پرداخت سفارش شما آمادهٔ پرداخت است.", {
-      inline_keyboard: [[{ text: "پرداخت پیش‌پرداخت", url: invoice.telegramInvoiceLink }]],
-    });
+    const invoice = await uow.run((scope) =>
+      ensureInvoice({
+        payments: scope.payments,
+        gateway,
+        idSource,
+        target: { orderId: order.id, purpose: "deposit" },
+        amountStars: order.depositStars,
+        label: DEPOSIT_INVOICE_LABEL,
+      }),
+    );
+    const message = depositPaymentMessage(chatId, invoice);
+    await send(chatId, message.text, message.replyMarkup);
   }
 
   async function chooseRush(chatId: string, draftOrderId: string, choice: string) {
     let updated: Order;
+    let payload: DepositInvoiceEnsurePayload;
     try {
-      updated = await uow.run((scope) =>
-        scope.orders.updateDraft(draftOrderId, { rush: choice === "yes" }),
-      );
+      const committed = await uow.run(async (scope) => {
+        const order = await scope.orders.updateDraft(draftOrderId, {
+          rush: choice === "yes",
+        });
+        await scope.conversations.save({
+          chatId,
+          step: "quote",
+          draftOrderId,
+        });
+        if (!isCompleteDraft(order)) {
+          throw new DomainError("ORDER_INCOMPLETE", ORDER_INCOMPLETE_MESSAGE);
+        }
+        const next = buildDepositInvoiceEnsurePayload(order.id, chatId, false);
+        await scheduleDepositInvoiceEnsure(scope, next);
+        return { order, payload: next };
+      });
+      updated = committed.order;
+      payload = committed.payload;
     } catch (error) {
       if (!isDomainError(error, "INVALID_INPUT")) throw error;
       await send(chatId, INVALID_INPUT_MESSAGE);
       return;
     }
 
-    await uow.run((scope) => scope.conversations.save({ chatId, step: "quote", draftOrderId }));
     await send(chatId, quoteText(updated));
-    await requestDepositPayment(chatId);
+    await attemptInvoiceEnsure(payload, { rethrow: true });
   }
 
   async function sendShop(chatId: string) {
@@ -1219,10 +1426,13 @@ export function createOperations({
       await send(chatId, ORDER_INCOMPLETE_MESSAGE);
       return;
     }
-    const invoice = await ensureDepositInvoice(owned.order);
-    await send(chatId, "پیش‌پرداخت سفارش شما آمادهٔ پرداخت است.", {
-      inline_keyboard: [[{ text: "پرداخت پیش‌پرداخت", url: invoice.telegramInvoiceLink }]],
-    });
+    const payload = buildDepositInvoiceEnsurePayload(
+      owned.order.id,
+      chatId,
+      true,
+    );
+    await uow.run((scope) => scheduleDepositInvoiceEnsure(scope, payload));
+    await attemptInvoiceEnsure(payload, { rethrow: false });
   }
 
   async function resendFinalPayment(chatId: string, orderId: string) {
@@ -1788,11 +1998,40 @@ export function createOperations({
     });
   }
 
-  async function handleJob(job: { id?: string; kind: string; payload: unknown }) {
+  async function handleJob(job: {
+    id?: string;
+    kind: string;
+    payload: unknown;
+    runAt?: Date;
+  }) {
     const jobId = job.id ?? "unknown";
     try {
       if (job.kind === "telegram.send_message") {
-        await gateway.sendMessage(job.payload as OutgoingMessage);
+        const payload = job.payload as OutgoingMessage & {
+          invoiceCheck?: { orderId?: string; purpose?: string };
+        };
+        let suppressed = false;
+        if (payload?.invoiceCheck) {
+          const check = payload.invoiceCheck;
+          if (check.purpose === "deposit" && typeof check.orderId === "string") {
+            const eligible = await uow.run(async (scope) => {
+              return (
+                (await depositInvoiceTargetEligible(scope, check.orderId!)) !==
+                null
+              );
+            });
+            suppressed = !eligible;
+          }
+        }
+        if (!suppressed) {
+          const { invoiceCheck: _invoiceCheck, ...message } = payload as any;
+          await gateway.sendMessage(message as OutgoingMessage);
+        }
+      } else if (job.kind === "invoice.ensure") {
+        await runInvoiceEnsure(job.payload as DepositInvoiceEnsurePayload, {
+          minimumRunAt:
+            job.runAt instanceof Date ? job.runAt : undefined,
+        });
       } else if (job.kind === "revision.deadline_due") {
         const payload = job.payload as { revisionRequestId?: string };
         if (!payload?.revisionRequestId) {

@@ -44,9 +44,20 @@ export interface PaymentObservation {
   paidAt: Date;
 }
 
+export interface InvoiceInsertResult {
+  inserted: boolean;
+  invoice: Invoice;
+}
+
 export interface PaymentsRepository {
   insertInvoice(invoice: Invoice): Promise<void>;
+  insertInvoiceOrGetExisting?(
+    invoice: Invoice,
+  ): Promise<InvoiceInsertResult>;
   getInvoiceForTarget(target: InvoiceTarget): Promise<Invoice | null>;
+  findInvoiceForTargetForUpdate?(
+    target: InvoiceTarget,
+  ): Promise<Invoice | null>;
   findInvoiceByPayload(payload: string): Promise<Invoice | null>;
   insertPayment(payment: Payment): Promise<void>;
   updatePayment(payment: Payment): Promise<void>;
@@ -71,7 +82,17 @@ export interface Payments {
     link: string;
     payload: string;
   }): Promise<Invoice>;
+  createInvoiceIfAbsent(input: {
+    id: string;
+    target: InvoiceTarget;
+    amountStars: number;
+    link: string;
+    payload: string;
+  }): Promise<InvoiceInsertResult>;
   getInvoiceForTarget(target: InvoiceTarget): Promise<Invoice | null>;
+  getInvoiceForTargetForUpdate(
+    target: InvoiceTarget,
+  ): Promise<Invoice | null>;
   findInvoiceByPayload(payload: string): Promise<Invoice | null>;
   recordSuccessfulPayment(observation: PaymentObservation): Promise<{
     payment: Payment;
@@ -206,7 +227,34 @@ export function createPayments({
       return invoice;
     },
 
+    async createInvoiceIfAbsent({ id, target, amountStars, link, payload }) {
+      const invoice: Invoice = {
+        id,
+        orderId: target.orderId,
+        revisionRequestId: target.revisionRequestId ?? null,
+        purpose: target.purpose,
+        amountStars,
+        payload,
+        telegramInvoiceLink: link,
+        createdAt: clock.now(),
+      };
+      if (typeof repository.insertInvoiceOrGetExisting === "function") {
+        return repository.insertInvoiceOrGetExisting(invoice);
+      }
+      const existing = await repository.getInvoiceForTarget(target);
+      if (existing) return { inserted: false, invoice: existing };
+      await repository.insertInvoice(invoice);
+      return { inserted: true, invoice };
+    },
+
     getInvoiceForTarget(target) {
+      return repository.getInvoiceForTarget(target);
+    },
+
+    getInvoiceForTargetForUpdate(target) {
+      if (typeof repository.findInvoiceForTargetForUpdate === "function") {
+        return repository.findInvoiceForTargetForUpdate(target);
+      }
       return repository.getInvoiceForTarget(target);
     },
 

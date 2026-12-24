@@ -825,3 +825,9 @@ export function invoiceLinkAmounts(
     ),
   );
 }
+
+export function invoiceLinkPayloads(
+  world: ReturnType<typeof createTicket04World>,
+): string[] {
+  return world.gateway.invoiceLinks.map((input: any) => input.payload);
+}

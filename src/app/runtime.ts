@@ -165,6 +165,8 @@ export async function startRuntime(
     handlers: {
       "telegram.send_message": (job) =>
         operations.handleJob({ ...job, payload: job.payload ?? {} }),
+      "invoice.ensure": (job) =>
+        operations.handleJob({ ...job, payload: job.payload ?? {} }),
       "telegram.send_document": (job) =>
         operations.handleJob({ ...job, payload: job.payload ?? {} }),
       "revision.deadline_due": (job) =>
