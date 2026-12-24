@@ -224,8 +224,9 @@ export async function verifyChallengeForTest(
 export async function loginViaHttp(world: ReturnType<typeof createTestWorld>) {
   const rawToken = await createChallengeForTest(world);
   const verifyResponse = await world.app.inject({
-    method: "GET",
-    url: `/manager/login/verify?token=${encodeURIComponent(rawToken)}`,
+    method: "POST",
+    url: "/manager/login/verify",
+    payload: new URLSearchParams({ token: rawToken }).toString(),
     remoteAddress: DEFAULT_IP,
   });
   const cookieLine = findCookie(verifyResponse, SESSION_COOKIE);

@@ -24,8 +24,9 @@ describe("spec-07-ticket-02 logger wiring across application paths", () => {
     const { rawToken } = await world.managerAuth.createChallenge();
 
     const verifyResponse = await world.app.inject({
-      method: "GET",
-      url: `/manager/login/verify?token=${encodeURIComponent(rawToken)}`,
+      method: "POST",
+      url: "/manager/login/verify",
+      payload: new URLSearchParams({ token: rawToken }).toString(),
       headers: { "x-request-id": "req-dashboard-1" },
       remoteAddress: DEFAULT_IP,
     });

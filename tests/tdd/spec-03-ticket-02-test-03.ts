@@ -29,14 +29,29 @@ function expectAuthError(response: any) {
   expect(header(response, "x-content-type-options")).toBe("nosniff");
 }
 
-describe("spec-03-ticket-02 GET /manager/login/verify", () => {
+describe("spec-03-ticket-02 manager login verification", () => {
+  it("shows a confirmation form without consuming the challenge when a preview opens the link", async () => {
+    const world = createTestWorld({ tokens: [CHALLENGE_TOKEN] });
+    await createChallengeForTest(world);
+    const page = await world.app.inject({ method: "GET", url: verifyLink(CHALLENGE_TOKEN) });
+
+    expect(page.statusCode).toBe(200);
+    expect(page.body).toContain('<form method="post" action="/manager/login/verify">');
+    expect(page.body).toContain(`name="token" value="${CHALLENGE_TOKEN}"`);
+    expect(header(page, "cache-control")).toBe("no-store");
+    expect(findCookie(page, SESSION_COOKIE)).toBeUndefined();
+    expect(world.repository.challenges[0].usedAt).toBeNull();
+    expect(world.repository.sessions).toHaveLength(0);
+  });
+
   it("consumes a valid challenge, creates a hashed session, sets the secure cookie, and redirects to /manager/orders", async () => {
     const world = createTestWorld({ tokens: [CHALLENGE_TOKEN] });
     await createChallengeForTest(world);
 
     const response = await world.app.inject({
-      method: "GET",
-      url: verifyLink(CHALLENGE_TOKEN),
+      method: "POST",
+      url: "/manager/login/verify",
+      payload: new URLSearchParams({ token: CHALLENGE_TOKEN }).toString(),
       remoteAddress: DEFAULT_IP,
     });
 
@@ -80,8 +95,9 @@ describe("spec-03-ticket-02 GET /manager/login/verify", () => {
     const rawToken = await createChallengeForTest(world);
 
     const response = await world.app.inject({
-      method: "GET",
-      url: verifyLink(rawToken),
+      method: "POST",
+      url: "/manager/login/verify",
+      payload: new URLSearchParams({ token: rawToken }).toString(),
       remoteAddress: DEFAULT_IP,
     });
 
@@ -100,8 +116,9 @@ describe("spec-03-ticket-02 GET /manager/login/verify", () => {
     const world = createTestWorld();
 
     const response = await world.app.inject({
-      method: "GET",
-      url: verifyLink("unknown-login-token"),
+      method: "POST",
+      url: "/manager/login/verify",
+      payload: new URLSearchParams({ token: "unknown-login-token" }).toString(),
       remoteAddress: DEFAULT_IP,
     });
 
@@ -116,8 +133,9 @@ describe("spec-03-ticket-02 GET /manager/login/verify", () => {
     world.clock.advanceMs(600_000 + 1);
 
     const response = await world.app.inject({
-      method: "GET",
-      url: verifyLink(CHALLENGE_TOKEN),
+      method: "POST",
+      url: "/manager/login/verify",
+      payload: new URLSearchParams({ token: CHALLENGE_TOKEN }).toString(),
       remoteAddress: DEFAULT_IP,
     });
 
@@ -132,8 +150,9 @@ describe("spec-03-ticket-02 GET /manager/login/verify", () => {
     await createChallengeForTest(world);
 
     const first = await world.app.inject({
-      method: "GET",
-      url: verifyLink(CHALLENGE_TOKEN),
+      method: "POST",
+      url: "/manager/login/verify",
+      payload: new URLSearchParams({ token: CHALLENGE_TOKEN }).toString(),
       remoteAddress: DEFAULT_IP,
     });
     expect(first.statusCode).toBeGreaterThanOrEqual(300);
@@ -142,8 +161,9 @@ describe("spec-03-ticket-02 GET /manager/login/verify", () => {
 
     world.clock.advanceMs(1000);
     const replay = await world.app.inject({
-      method: "GET",
-      url: verifyLink(CHALLENGE_TOKEN),
+      method: "POST",
+      url: "/manager/login/verify",
+      payload: new URLSearchParams({ token: CHALLENGE_TOKEN }).toString(),
       remoteAddress: DEFAULT_IP,
     });
 

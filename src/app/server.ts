@@ -978,7 +978,20 @@ ${listMarkup}`,
       }
 
       if (method === "GET" && pathname === "/manager/login/verify") {
-        return verifyLogin(url.searchParams.get("token") ?? "");
+        const token = escapeHtml(url.searchParams.get("token") ?? "");
+        return render(
+          200,
+          "تأیید ورود مدیر",
+          `<form method="post" action="/manager/login/verify">
+<input type="hidden" name="token" value="${token}">
+<button type="submit">ورود به پنل مدیریت</button>
+</form>`,
+          { "cache-control": "no-store" },
+        );
+      }
+
+      if (method === "POST" && pathname === "/manager/login/verify") {
+        return verifyLogin(parseForm(request.payload).get("token") ?? "");
       }
 
       if (pathname === "/manager" || pathname.startsWith("/manager/")) {
