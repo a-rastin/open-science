@@ -6,6 +6,10 @@ name: CHANGELOG.md
 
 ## Unreleased
 
+### Fixed
+
+- Customers can now share their contact when Telegram omits the leading `+` from a full international phone number.
+
 ### Added
 
 - Multi-stage `node:24-bookworm-slim` application image building TypeScript in a builder stage, running `node dist/app/server.js` with production dependencies only, copying compiled SQL migrations, and emitting CommonJS output into `dist` with a `dist/package.json` module marker through the build config and script, plus a compiled-image migration directory fallback and a `.dockerignore` excluding development and secret files.
