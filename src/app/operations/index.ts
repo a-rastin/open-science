@@ -219,12 +219,13 @@ const DEPOSIT_PAYMENT_MESSAGE_TEXT =
   "پیش‌پرداخت سفارش شما آمادهٔ پرداخت است.";
 const DEPOSIT_PAYMENT_BUTTON_LABEL = "پرداخت پیش‌پرداخت";
 
-interface DepositInvoiceEnsurePayload {
+interface InvoiceEnsurePayload {
   orderId: string;
-  purpose: "deposit";
+  purpose: "deposit" | "final_payment";
   invoiceId: string;
   chatId: string;
   messageKey: string;
+  readyNotice?: boolean;
 }
 const REVISION_FULFIL_NOT_EDITABLE_MESSAGE =
   "برای بارگذاری بستهٔ تحویل بازنگری، درخواست بازنگری تأییدشده لازم است.";
@@ -596,19 +597,7 @@ export function createOperations({
     await askTitle(chatId, draftOrderId);
   }
 
-  function ensureFinalPaymentInvoice(
-    scope: OperationsScope,
-    order: Order & { finalPaymentStars: number },
-  ): Promise<Invoice> {
-    return ensureInvoice({
-      payments: scope.payments,
-      gateway,
-      idSource,
-      target: { orderId: order.id, purpose: "final_payment" },
-      amountStars: order.finalPaymentStars,
-      label: "تسویه نهایی نگارش پروپوزال",
-    });
-  }
+  const FINAL_PAYMENT_INVOICE_LABEL = "تسویه نهایی نگارش پروپوزال";
 
   async function attemptMessage(payload: OutgoingMessage) {
     try {
@@ -646,7 +635,7 @@ export function createOperations({
     orderId: string,
     chatId: string,
     freshMessageKey: boolean,
-  ): DepositInvoiceEnsurePayload {
+  ): InvoiceEnsurePayload {
     const invoiceId = idSource.next();
     const messageKey = freshMessageKey
       ? `invoice:${invoiceId}:resend:${idSource.next()}`
@@ -654,9 +643,28 @@ export function createOperations({
     return { orderId, purpose: "deposit", invoiceId, chatId, messageKey };
   }
 
-  function scheduleDepositInvoiceEnsure(
+  function buildFinalPaymentInvoiceEnsurePayload(
+    orderId: string,
+    chatId: string,
+    freshMessageKey: boolean,
+  ): InvoiceEnsurePayload {
+    const invoiceId = idSource.next();
+    const messageKey = freshMessageKey
+      ? `invoice:${invoiceId}:resend:${idSource.next()}`
+      : `order:${orderId}:ready`;
+    return {
+      orderId,
+      purpose: "final_payment",
+      invoiceId,
+      chatId,
+      messageKey,
+      readyNotice: !freshMessageKey,
+    };
+  }
+
+  function scheduleInvoiceEnsure(
     scope: OperationsScope,
-    payload: DepositInvoiceEnsurePayload,
+    payload: InvoiceEnsurePayload,
   ): Promise<void> {
     return scope.scheduler.schedule({
       kind: "invoice.ensure",
@@ -667,7 +675,7 @@ export function createOperations({
     });
   }
 
-  async function scheduleDepositPaymentMessage(
+  async function scheduleInvoicePaymentMessage(
     scope: OperationsScope,
     invoice: Invoice,
     dedupeKey: string,
@@ -678,10 +686,11 @@ export function createOperations({
       minimumRunAt && minimumRunAt.getTime() > clock.now().getTime()
         ? minimumRunAt
         : clock.now();
+    const offsetMs = invoice.purpose === "deposit" ? 1 : 0;
     await scope.scheduler.schedule({
       kind: "telegram.send_message",
       dedupeKey,
-      runAt: new Date(base.getTime() + 1),
+      runAt: new Date(base.getTime() + offsetMs),
       payload: {
         ...message,
         invoiceCheck: {
@@ -694,27 +703,53 @@ export function createOperations({
     });
   }
 
-  async function depositInvoiceTargetEligible(
+  async function invoiceTargetEligible(
     scope: OperationsScope,
     orderId: string,
-  ): Promise<(Order & { depositStars: number }) | null> {
+    purpose: "deposit" | "final_payment",
+  ): Promise<{ order: Order; amountStars: number } | null> {
     const order = await scope.orders.get(orderId);
-    if (!isCompleteDraft(order)) return null;
-    const applied = await scope.payments.findApplied({
-      orderId,
-      purpose: "deposit",
-    });
+    if (!order) return null;
+    let amountStars: number;
+    if (purpose === "deposit") {
+      if (!isCompleteDraft(order)) return null;
+      amountStars = order.depositStars;
+    } else {
+      if (
+        order.state !== "awaiting_final_payment" ||
+        order.finalPaymentStars === null
+      ) {
+        return null;
+      }
+      amountStars = order.finalPaymentStars;
+    }
+    const applied = await scope.payments.findApplied({ orderId, purpose });
     if (applied) return null;
-    return order;
+    return { order, amountStars };
+  }
+
+  function invoiceEnsureMessage(
+    payload: InvoiceEnsurePayload,
+    invoice: Invoice,
+  ): OutgoingMessage {
+    if (payload.purpose === "deposit") {
+      return depositPaymentMessage(payload.chatId, invoice);
+    }
+    return {
+      chatId: payload.chatId,
+      ...(payload.readyNotice
+        ? readyNotice(invoice)
+        : finalPaymentMessage(invoice)),
+    };
   }
 
   async function runInvoiceEnsure(
-    payload: DepositInvoiceEnsurePayload,
+    payload: InvoiceEnsurePayload,
     options: { minimumRunAt?: Date } = {},
   ): Promise<OutgoingMessage | null> {
     if (
       !payload ||
-      payload.purpose !== "deposit" ||
+      (payload.purpose !== "deposit" && payload.purpose !== "final_payment") ||
       typeof payload.orderId !== "string" ||
       typeof payload.invoiceId !== "string" ||
       typeof payload.chatId !== "string"
@@ -723,7 +758,7 @@ export function createOperations({
     }
     const target = {
       orderId: payload.orderId,
-      purpose: "deposit" as const,
+      purpose: payload.purpose,
     };
     const encodedPayload = invoicePayload(payload.invoiceId);
     const messageKey =
@@ -732,12 +767,16 @@ export function createOperations({
         : `invoice:${payload.invoiceId}:send`;
 
     const initial = await uow.run(async (scope) => {
-      const order = await depositInvoiceTargetEligible(scope, payload.orderId);
-      if (!order) return null;
+      const eligible = await invoiceTargetEligible(
+        scope,
+        payload.orderId,
+        payload.purpose,
+      );
+      if (!eligible) return null;
       const existing = await scope.payments.getInvoiceForTargetForUpdate(target);
-      if (!existing) return { order };
-      const message = depositPaymentMessage(payload.chatId, existing);
-      await scheduleDepositPaymentMessage(
+      if (!existing) return { eligible };
+      const message = invoiceEnsureMessage(payload, existing);
+      await scheduleInvoicePaymentMessage(
         scope,
         existing,
         messageKey,
@@ -753,28 +792,35 @@ export function createOperations({
       currency: INVOICE_CURRENCY,
       prices: [
         {
-          label: DEPOSIT_INVOICE_LABEL,
-          amount: initial.order.depositStars,
+          label:
+            payload.purpose === "final_payment"
+              ? FINAL_PAYMENT_INVOICE_LABEL
+              : DEPOSIT_INVOICE_LABEL,
+          amount: initial.eligible.amountStars,
         },
       ],
       payload: encodedPayload,
     });
 
     const finalized = await uow.run(async (scope) => {
-      const order = await depositInvoiceTargetEligible(scope, payload.orderId);
-      if (!order) return null;
+      const eligible = await invoiceTargetEligible(
+        scope,
+        payload.orderId,
+        payload.purpose,
+      );
+      if (!eligible) return null;
       const existing = await scope.payments.getInvoiceForTargetForUpdate(target);
       if (existing) return { message: null as OutgoingMessage | null };
       const result = await scope.payments.createInvoiceIfAbsent({
         id: payload.invoiceId,
         target,
-        amountStars: order.depositStars,
+        amountStars: eligible.amountStars,
         link,
         payload: encodedPayload,
       });
       if (!result.inserted) return { message: null as OutgoingMessage | null };
-      const message = depositPaymentMessage(payload.chatId, result.invoice);
-      await scheduleDepositPaymentMessage(
+      const message = invoiceEnsureMessage(payload, result.invoice);
+      await scheduleInvoicePaymentMessage(
         scope,
         result.invoice,
         messageKey,
@@ -787,7 +833,7 @@ export function createOperations({
   }
 
   async function attemptInvoiceEnsure(
-    payload: DepositInvoiceEnsurePayload,
+    payload: InvoiceEnsurePayload,
     options: { rethrow: boolean },
   ): Promise<void> {
     try {
@@ -887,7 +933,7 @@ export function createOperations({
     let result:
       | { kind: "stale" }
       | { kind: "changed"; offerId: string; options: PriceOptions }
-      | { kind: "bound"; order: Order; payload: DepositInvoiceEnsurePayload };
+      | { kind: "bound"; order: Order; payload: InvoiceEnsurePayload };
     try {
       result = await uow.run(async (scope) => {
         const customer = await scope.customers.requireByChat(chatId);
@@ -954,7 +1000,7 @@ export function createOperations({
           chatId,
           false,
         );
-        await scheduleDepositInvoiceEnsure(scope, payload);
+        await scheduleInvoiceEnsure(scope, payload);
         return { kind: "bound" as const, order: frozen, payload };
       });
     } catch (error) {
@@ -1491,27 +1537,19 @@ export function createOperations({
       if (order.finalPaymentStars === null) {
         throw new DomainError("ORDER_INCOMPLETE", ORDER_INCOMPLETE_MESSAGE);
       }
-      const invoice = await ensureFinalPaymentInvoice(
-        scope,
-        order as Order & { finalPaymentStars: number },
-      );
       const chatId = scope.customers.findChatByPhone
         ? await scope.customers.findChatByPhone(order.customerPhone)
         : null;
-      let message: OutgoingMessage | null = null;
+      let payload: InvoiceEnsurePayload | null = null;
       if (chatId !== null) {
-        message = { chatId, ...readyNotice(invoice) };
-        await scope.scheduler.schedule({
-          kind: "telegram.send_message",
-          dedupeKey: `order:${order.id}:ready`,
-          runAt: clock.now(),
-          payload: message,
-          ...TELEGRAM_MESSAGE_JOB,
-        });
+        payload = buildFinalPaymentInvoiceEnsurePayload(order.id, chatId, false);
+        await scheduleInvoiceEnsure(scope, payload);
       }
-      return { version, order, message };
+      return { version, order, payload };
     });
-    if (result.message) await attemptMessage(result.message);
+    if (result.payload) {
+      await attemptInvoiceEnsure(result.payload, { rethrow: true });
+    }
     return { version: result.version, order: result.order };
   }
 
@@ -1567,7 +1605,7 @@ export function createOperations({
       chatId,
       true,
     );
-    await uow.run((scope) => scheduleDepositInvoiceEnsure(scope, payload));
+    await uow.run((scope) => scheduleInvoiceEnsure(scope, payload));
     await attemptInvoiceEnsure(payload, { rethrow: false });
   }
 
@@ -1582,23 +1620,16 @@ export function createOperations({
       await send(chatId, ORDER_INCOMPLETE_MESSAGE);
       return;
     }
-
-    const message = await uow.run(async (scope) => {
-      const invoice = await ensureFinalPaymentInvoice(
-        scope,
-        owned.order as Order & { finalPaymentStars: number },
+    const payload = await uow.run(async (scope) => {
+      const next = buildFinalPaymentInvoiceEnsurePayload(
+        owned.order.id,
+        chatId,
+        true,
       );
-      const payload: OutgoingMessage = { chatId, ...finalPaymentMessage(invoice) };
-      await scope.scheduler.schedule({
-        kind: "telegram.send_message",
-        dedupeKey: `invoice:${invoice.id}:send`,
-        runAt: clock.now(),
-        payload,
-        ...TELEGRAM_MESSAGE_JOB,
-      });
-      return payload;
+      await scheduleInvoiceEnsure(scope, next);
+      return next;
     });
-    await attemptMessage(message);
+    await attemptInvoiceEnsure(payload, { rethrow: false });
   }
 
   async function resendDeliverableFiles(chatId: string, orderId: string) {
@@ -2149,11 +2180,18 @@ export function createOperations({
         let suppressed = false;
         if (payload?.invoiceCheck) {
           const check = payload.invoiceCheck;
-          if (check.purpose === "deposit" && typeof check.orderId === "string") {
+          if (
+            (check.purpose === "deposit" ||
+              check.purpose === "final_payment") &&
+            typeof check.orderId === "string"
+          ) {
             const eligible = await uow.run(async (scope) => {
               return (
-                (await depositInvoiceTargetEligible(scope, check.orderId!)) !==
-                null
+                (await invoiceTargetEligible(
+                  scope,
+                  check.orderId!,
+                  check.purpose as "deposit" | "final_payment",
+                )) !== null
               );
             });
             suppressed = !eligible;
@@ -2164,7 +2202,7 @@ export function createOperations({
           await gateway.sendMessage(message as OutgoingMessage);
         }
       } else if (job.kind === "invoice.ensure") {
-        await runInvoiceEnsure(job.payload as DepositInvoiceEnsurePayload, {
+        await runInvoiceEnsure(job.payload as InvoiceEnsurePayload, {
           minimumRunAt:
             job.runAt instanceof Date ? job.runAt : undefined,
         });
