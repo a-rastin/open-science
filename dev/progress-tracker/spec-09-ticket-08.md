@@ -41,6 +41,16 @@ the intake cutover runbook are covered by tests.
 ## Verification
 
 - `npx vitest run tests/tdd/spec-09-ticket-08-test-*.ts` — 5 test files, 12 tests pass.
-- `npx vitest run` — all tests pass.
+- `npx vitest run` — 966 tests pass across 229 files.
 - `npx tsc --noEmit -p tsconfig.build.json` — clean.
 - No live PostgreSQL or deployment checks were performed.
+
+## Notes
+
+- Rationale for retiring obsolete Major menu jobs and resuming unfinished Major as text,
+  and for refreshing only stale unbound Rush offers while leaving quoted Drafts frozen, is
+  recorded in `dev/why/conversation.md`, with the migration/upgrade split in
+  `dev/why/operations.md` and the index updated in `dev/why/index.md`.
+- The ticket file `dev/tickets/spec-09/ticket-08.md` is left unchanged, matching earlier
+  ticket convention.
+- Commits: `6e18c77` (red tests), `a3ece2c` (implementation), and `332370d` (rationale).
