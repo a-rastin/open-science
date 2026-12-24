@@ -171,7 +171,7 @@ const REVISION_CHARGE_LABELS: Record<NonNullable<RevisionRequest["chargeKind"]>,
   fee: "هزینه",
 };
 
-function toPersianDigits(value: number): string {
+function toPersianDigits(value: number | string): string {
   return String(value).replace(/\d/g, (digit) => PERSIAN_DIGITS[Number(digit)]);
 }
 
@@ -967,6 +967,7 @@ ${confirmForm}
   };
   const PRICE_FORM_ID_PATTERN =
     /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+  const PRICE_HISTORY_PAGE_SIZE = 10;
 
   function priceUnavailablePage(
     session: { csrfToken: string },
@@ -1009,6 +1010,7 @@ ${confirmForm}
   async function pricesEditorPage(
     session: { csrfToken: string },
     savedVersion: number | undefined,
+    before: number | undefined,
   ): Promise<InjectResponse> {
     if (!pricing) {
       return render(404, "یافت نشد", "<p>صفحهٔ درخواستی یافت نشد.</p>");
@@ -1042,9 +1044,14 @@ ${confirmForm}
 <input id="${field}" name="${field}" type="text" inputmode="numeric" value="${toPersianDigits(value)}" required>
 </div>`;
     }).join("\n");
-    const historyItems = editor.versions.map((version) => {
+    const olderThan =
+      before === undefined
+        ? editor.versions
+        : editor.versions.filter((version) => version.version < before);
+    const pageVersions = olderThan.slice(0, PRICE_HISTORY_PAGE_SIZE);
+    const historyItems = pageVersions.map((version) => {
       const publisher = version.managerChatId
-        ? `شناسهٔ مدیر: ${escapeHtml(version.managerChatId)}`
+        ? `شناسهٔ مدیر: ${escapeHtml(toPersianDigits(version.managerChatId))}`
         : "راه‌اندازی اولیه";
       return `<li>
 <span>نسخهٔ ${toPersianDigits(version.version)}</span>
@@ -1056,9 +1063,14 @@ ${confirmForm}
 <span>${PRICE_FIELD_LABELS.revision_fee}: ${toPersianDigits(version.revisionFee)} ستاره</span>
 </li>`;
     });
+    const lastDisplayed = pageVersions.at(-1);
+    const olderLink =
+      olderThan.length > PRICE_HISTORY_PAGE_SIZE && lastDisplayed
+        ? `<p class="history-more"><a href="/manager/prices?before=${lastDisplayed.version}">نمایش نسخه‌های قدیمی‌تر</a></p>`
+        : "";
     const historyMarkup =
       historyItems.length > 0
-        ? `<ul>${historyItems.join("\n")}</ul>`
+        ? `<ul>${historyItems.join("\n")}</ul>${olderLink ? `\n${olderLink}` : ""}`
         : "<p>نسخه‌ای ثبت نشده است.</p>";
     return dashboard(
       session,
@@ -1271,7 +1283,12 @@ ${historyMarkup}
             rawSaved !== null && /^[1-9]\d*$/.test(rawSaved)
               ? Number(rawSaved)
               : undefined;
-          return pricesEditorPage(session, savedVersion);
+          const rawBefore = url.searchParams.get("before");
+          const before =
+            rawBefore !== null && /^[1-9]\d*$/.test(rawBefore)
+              ? Number(rawBefore)
+              : undefined;
+          return pricesEditorPage(session, savedVersion, before);
         }
 
         if (method === "POST" && pathname === "/manager/prices") {
