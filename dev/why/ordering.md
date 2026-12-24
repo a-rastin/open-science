@@ -600,3 +600,19 @@ calling `Orders.createDraft`. A separate flag could disagree with the published 
 the atomic publication; treating absence as pause would report an outage as an intentional closure
 and block legacy two-Degree intake; checking only in Operations leaves other callers able to create
 Drafts while paused.
+
+## Free-text Major replaces catalogue validation only for the expanded price shape
+
+**Id:** 8c30e102-d662-4b84-af03-feddaba8f198
+**Type:** decision
+**Type:** workaround
+**Status:** active
+**Evidence:** inferred
+**Source:** dev/specs/spec-09.md user stories 2, 3, 7, and 8 and Implementation Decisions ("Shop & Order Conversation and Orders") and "Further Notes"; dev/system-design.md §4.1 ("Intake", "Degree selection") and §6.3; dev/tickets/spec-09/ticket-05.md; `src/modules/ordering/index.ts` (`Major`, `MAJOR_LABELS`, `validateDraft`, `Orders.updateDraft`); `src/app/operations/index.ts` (`displayMajor`, `escapeText`, `orderDetailText`, `submitMajor`); `src/app/server.ts` (Manager Order detail Major); tests/tdd/spec-09-ticket-05-test-04.ts, tests/tdd/spec-09-ticket-05-test-05.ts, tests/tdd/spec-09-ticket-05-test-06.ts, tests/tdd/spec-09-ticket-05-test-07.ts, tests/tdd/spec-02-ticket-01-test-02.ts; commit c2a9906
+**Revisit when:** legacy two-Degree pricing and catalogue tests are removed, or all Orders rows are converted to Persian Major labels
+
+`Major` is a plain trimmed string and `MAJOR_LABELS` remains as a lookup from legacy stored codes (`medicine`, `dentistry`, `pharmacy`, `internal_medicine`, `general_surgery`) to their Persian labels. Expanded validation accepts any of the five `DEGREE_LABELS` values and any nonblank trimmed Major of 1–200 Unicode code points (`[...value].length`, matching PostgreSQL `char_length`). Legacy validation still requires a catalogue Major valid for the legacy Degree. `validateDraft` receives `expanded`, which `Orders.updateDraft` computes as `pricing.getCurrent()` returning an expanded version or `null`; known legacy rows use legacy validation. `updateDraft` trims University and Major before validation, `displayMajor` and Manager Order detail map only own keys of `MAJOR_LABELS` to labels and otherwise show the stored text, and `escapeText` escapes Title, University, and Major before HTML-rendered Order details.
+
+**Reason:** free-text Majors must not be restricted by the old medical catalogue, but existing Drafts and Orders still store legacy catalogue codes and earlier spec-02 tests assert the legacy Degree-to-Major validation under static two-Degree pricing. Selecting the validation shape from current pricing keeps earlier seams and stored codes valid while the expanded flow accepts arbitrary text and renders legacy codes with their Persian labels until the cutover conversion rewrites them; mapping only own keys prevents arbitrary text that happens to match an Object prototype name from being displayed as inherited data. Trimming in `Orders.updateDraft` enforces the trimmed-text invariant for every caller and matches the database check, and counting code points instead of UTF-16 units accepts supplementary characters as the spec requires. Treating a missing price pointer as expanded validation is inferred to keep text saves from reapplying retired catalogue rules when pricing is unknown, while pricing-dependent operations still fail closed with `PRICING_UNAVAILABLE`.
+
+**Rejected alternative:** reject all non-catalogue Majors until every legacy row is converted, replace the legacy validation unconditionally, or rewrite legacy Major codes during this ticket. Keeping catalogue validation blocks every nonmedical Major and conflicts with the spec-09 flow; removing the legacy branch breaks spec-02 characterization tests and static two-Degree Pricing; converting stored values belongs to ticket-08's stopped-writer cutover with a verified backup, so ticket-05 expands the schema and display compatibility and leaves conversion to that migration.

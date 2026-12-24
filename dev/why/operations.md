@@ -220,3 +220,17 @@ append without locking the pointer. Rewriting rows breaks preserved history and 
 quote/fee references; partial rows make absent and disabled fields indistinguishable; runtime
 seeding would hide a missing pointer and could overwrite Manager publications or reopen intake.
 
+## Free-text Order constraint expansion alters the existing table before cutover conversion
+
+**Id:** 1a3824fb-96b1-4960-aa7d-aa48aedfa4f3
+**Type:** decision
+**Status:** active
+**Evidence:** confirmed
+**Source:** `src/db/migrations/0004_five_degree_free_text_major.sql` (header comment and constraint loop); dev/specs/spec-09.md "Further Notes"; dev/system-design.md §11.3 ("Intake conversion"); dev/tickets/spec-09/ticket-08.md; commit c2a9906
+**Revisit when:** legacy Major codes are converted in place, the schema stops needing legacy-compatible Order rows, or migration 0004 is folded into a fresh baseline
+
+`0004_five_degree_free_text_major.sql` alters the existing `orders` table rather than introducing a new table. It repeats the definition-pattern loop over `pg_constraint` to drop unnamed legacy Degree and Major constraints, then adds named `orders_degree_five_degrees_check` (`degree` null or one of the five stored values) and `orders_major_free_text_check` (`major` null or equal to `btrim(major)` with `char_length` between 1 and 200). It does not map existing catalogue codes (`medicine`, etc.) to Persian labels; the old codes already satisfy the new trimmed-text check and remain intact until ticket-08's interruption-conversion migration maps them.
+
+**Reason:** the migration is forward-only and must upgrade databases that already hold two-Degree Orders, so the SQL comment records altering the existing table to keep legacy values intact until the interruption-conversion migration runs. Expanding the constraints and adding a free-text check lets five-Degree and free-text intake run before the offline cutover, while the separate ticket-08 stopped-writer conversion owns mapping legacy codes, retiring obsolete jobs, and handling interrupted conversations under a verified backup.
+
+**Rejected alternative:** create a replacement Orders table and copy rows into it, which the migration comment rejects because it would not keep legacy values intact until the interruption-conversion migration runs. Rewriting legacy codes in this migration does not appear in the source as a considered option; spec-09 and system-design §11.3 place the mapping in the stopped-writer intake cutover.

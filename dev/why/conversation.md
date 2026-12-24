@@ -234,25 +234,42 @@ third leaves duplicate confirmations racing between the slot check and insert.
 **Type:** workaround
 **Status:** active
 **Evidence:** inferred
-**Source:** dev/specs/spec-09.md Implementation Decisions ("Shop & Order Conversation and Orders"); dev/specs/spec-02.md Implementation Decisions ("Bot conversation contract"); dev/tickets/spec-09/ticket-04.md; `src/app/operations/index.ts` (`UNIVERSITY_PROMPT`, `UNIVERSITY_PROMPT_FIVE_DEGREES`, `DEGREE_PROMPT`, `DEGREE_PROMPT_FIVE_DEGREES`, `expandedPricing`, `universityPromptText`, `degreePromptText`, `acceptDeclaration`); `src/modules/ordering/index.ts` (`Orders.usesExpandedPricing`); tests/tdd/spec-02-ticket-01-test-03.ts, tests/tdd/spec-09-ticket-04-test-03.ts; commit e5f0fc4
+**Source:** dev/specs/spec-09.md Implementation Decisions ("Shop & Order Conversation and Orders"); dev/specs/spec-02.md Implementation Decisions ("Bot conversation contract"); dev/tickets/spec-09/ticket-04.md and ticket-05.md; `src/app/operations/index.ts` (`UNIVERSITY_PROMPT`, `UNIVERSITY_PROMPT_FIVE_DEGREES`, `DEGREE_PROMPT`, `DEGREE_PROMPT_FIVE_DEGREES`, `MAJOR_PROMPT`, `MAJOR_PROMPT_FIVE_DEGREES`, `TITLE_PROMPT`, `TITLE_PROMPT_FIVE_DEGREES`, `expandedPricing`, `universityPromptText`, `degreePromptText`, `askMajor`, `submitMajor`, `titlePromptText`, `acceptDeclaration`); `src/modules/ordering/index.ts` (`Orders.usesExpandedPricing`); tests/tdd/spec-02-ticket-01-test-03.ts, tests/tdd/spec-09-ticket-04-test-03.ts, tests/tdd/spec-09-ticket-05-test-04.ts, tests/tdd/spec-09-ticket-05-test-07.ts; commits e5f0fc4 and c2a9906
 **Revisit when:** earlier two-Degree harnesses stop asserting the original prompt copy, or the static version-1 Pricing fallback is removed
 
-University and Degree prompts use the spec-09 wording (`نام دانشگاه محل تحصیل خود را وارد کنید`,
-`مقطع تحصیلی خود را انتخاب کنید`) only when `Orders.usesExpandedPricing()` sees a current price
+University, Degree, Major, and Title prompts use the spec-09 wording (`نام دانشگاه محل تحصیل خود را وارد کنید`,
+`مقطع تحصیلی خود را انتخاب کنید`, `نام رشته تحصیلی خود را وارد کنید`, and
+`عنوان پروپوزال خود را وارد کنید`) only when `Orders.usesExpandedPricing()` sees a current price
 version whose `subspecialtyBase` is present; legacy two-Degree pricing and unconfigured
-`createPricing()` keep `نام دانشگاه محل تحصیل خود را بنویسید.` and
-`لطفا مقطع تحصیلی خود را انتخاب کنید.`. The choice is re-read when re-prompting after invalid
-input, not stored on the conversation.
+`createPricing()` keep `نام دانشگاه محل تحصیل خود را بنویسید.`,
+`لطفا مقطع تحصیلی خود را انتخاب کنید.`, `رشتهٔ تحصیلی خود را انتخاب کنید.`, and
+`عنوان پروپوزال خود را بنویسید.`. The choice is re-read when re-prompting after invalid input
+or resuming a step, not stored on the conversation.
 
-**Reason:** spec-09 changes the prompt copy for the five-Degree flow, while spec-02 tests and
-earlier in-memory harnesses still compose Pricing without a repository and assert the original
-wording. Selecting copy from the current price shape keeps those characterization tests green
-without editing earlier ticket tests and matches the compatibility rule already used for optional
-expanded price fields. Re-reading the shape on retries reflects the current publication instead of
-a stale conversation field; prompt copy is not persisted because it is presentation determined by
-Pricing.
+**Reason:** spec-09 changes the prompt copy across the five-Degree flow, including free-text
+Major and Title wording, while spec-02 tests and earlier in-memory harnesses still compose Pricing
+without a repository and assert the original wording. Selecting copy from the current price shape
+keeps those characterization tests green without editing earlier ticket tests and matches the
+compatibility rule already used for optional expanded price fields. Re-reading the shape on retries
+and resumption reflects the current publication instead of a stale conversation field; prompt copy
+is not persisted because it is presentation determined by Pricing.
 
-**Rejected alternative:** replace both prompts unconditionally with the new wording, or change
+**Rejected alternative:** replace all four prompts unconditionally with the new wording, or change
 every earlier test and harness to an expanded price repository. Rejected because it edits earlier
 tickets' seams for a later ticket's copy change and breaks the legacy `createPricing()` path that
 earlier suites document.
+
+## Degree selection rechecks Pricing and refreshes a disabled keyboard under conversation and Draft locks
+
+**Id:** 4cc046af-8420-4e8b-9864-7e35f71118b7
+**Type:** decision
+**Status:** active
+**Evidence:** inferred
+**Source:** dev/specs/spec-09.md user stories 5 and 8 and Implementation Decisions ("Pricing and Manager Dashboard", "Shop & Order Conversation and Orders"); dev/system-design.md §2.2 and §4.1 ("Degree selection"); dev/tickets/spec-09/ticket-05.md; `src/app/operations/index.ts` (`askDegree`, `chooseDegree`, `degreeKeyboard`, `DEGREE_DISABLED_MESSAGE`, `DEGREE_PAUSED_MESSAGE`); `src/modules/ordering/index.ts` (`Pricing.enabledDegrees`, `Orders.enabledDegrees`, `Orders.updateDraft`); tests/tdd/spec-09-ticket-05-test-01.ts, tests/tdd/spec-09-ticket-05-test-02.ts, tests/tdd/spec-09-ticket-05-test-03.ts; commit c2a9906
+**Revisit when:** Degree eligibility stops being derived from the current price version, Degree selection no longer locks the conversation and Draft together, or earlier fakes implement required locks
+
+`Pricing.enabledDegrees` reads the current expanded version through the same shared pointer lock as pause status, filters the five Degrees in display order (`DEGREE_ORDER`) by their `*Enabled` switches, returns the two legacy Degrees for an unexpanded version, and throws `PRICING_UNAVAILABLE` when the pointer or version is missing or an enabled Degree has no valid positive integer base. `Orders.updateDraft` re-checks any new Degree against `Pricing.enabledDegrees()` and throws `DEGREE_DISABLED` before writing. `Operations.chooseDegree` opens one UnitOfWork, locks the conversation through `conversations.lock` when present (otherwise `get`), checks that its step is `degree` and references the Draft, locks the owned Draft through `orders.lock` when present and checks ownership and Draft state, then saves the Degree and updates the conversation to `major` in the same scope. When `Orders.updateDraft` throws `DEGREE_DISABLED`, the same scope reloads `Orders.enabledDegrees()` and returns to the operations layer, which sends the disabled-choice message and a refreshed keyboard of remaining enabled Degrees (or the pause message and no keyboard when none remain), leaving prior answers, the Draft, and the conversation at `degree`. `askDegree` reads enabled Degrees before saving the `degree` step so a missing pricing pointer sends `PRICING_UNAVAILABLE` without advancing. Other stale conversation or Draft states reply with the stale-callback message and change nothing.
+
+**Reason:** an old inline keyboard outlives the publication that produced it, so the callback payload is never proof that a Degree may still be saved. Checking under a conversation lock first, then an owned Draft lock, and taking the pricing pointer `FOR SHARE` inside the write transaction makes selection serialize with a pause or publication whether it falls wholly before or after the click, matching the declaration and price-binding lock order. Refreshing the keyboard from the reloaded enabled list turns a disabled click into a choice among current options while keeping University and other answers intact; when no choices remain, explaining the pause and keeping the conversation at `degree` lets reopening resume the Draft at Degree. The optional lock seams preserve earlier conversation and Order fakes that implement only `get`, following the same pattern as later ticket adapters.
+
+**Rejected alternative:** trust the button that was rendered and save its Degree without re-reading Pricing, check availability only in Operations before the write, or treat every disabled choice as a generic stale callback. Trusting the rendered keyboard lets a click after a pause or disabling save an unavailable Degree; checking only in Operations leaves other callers of `Orders.updateDraft` able to bypass availability; a generic stale error hides the remaining enabled choices and strands the Customer at an old keyboard.
