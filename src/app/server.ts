@@ -1368,6 +1368,7 @@ ${historyMarkup}
               }
               if (
                 code === "REVISION_FEE_UNPAID" ||
+                code === "PRICING_UNAVAILABLE" ||
                 code === "REVISION_NOT_EDITABLE" ||
                 code === "INVALID_STATE_TRANSITION"
               ) {

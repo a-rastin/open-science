@@ -54,7 +54,9 @@ export interface RevisionsRepository {
   update(request: RevisionRequest): Promise<void>;
   updateIfStatus(request: RevisionRequest, expectedStatus: RevisionStatus): Promise<boolean>;
   getById(id: string): Promise<RevisionRequest | null>;
+  lockById?(id: string): Promise<RevisionRequest | null>;
   findActiveForOrder(orderId: string): Promise<RevisionRequest | null>;
+  lockActiveForOrder?(orderId: string): Promise<RevisionRequest | null>;
   listByOrder(orderId: string): Promise<RevisionRequest[]>;
   listAll(): Promise<RevisionRequest[]>;
   getEntitlement(orderId: string): Promise<RevisionEntitlement | null>;
@@ -168,12 +170,22 @@ export function createRevisions({
   clock,
   idSource,
 }: RevisionsDependencies): Revisions {
-  async function assessFee(now: Date): Promise<{ feeStars: number; feeVersion: number }> {
-    const current = await pricing.getCurrent();
-    if (!current) {
-      throw new DomainError("PRICING_UNAVAILABLE", "قیمت‌ها در دسترس نیستند.");
+  async function assessFee(): Promise<{ feeStars: number; feeVersion: number }> {
+    return pricing.assessRevisionFee();
+  }
+
+  async function getLockedRequest(id: string): Promise<RevisionRequest | null> {
+    if (typeof repository.lockById === "function") {
+      return repository.lockById(id);
     }
-    return { feeStars: current.revisionFee, feeVersion: current.version };
+    return repository.getById(id);
+  }
+
+  async function getActiveForUpdate(orderId: string): Promise<RevisionRequest | null> {
+    if (typeof repository.lockActiveForOrder === "function") {
+      return repository.lockActiveForOrder(orderId);
+    }
+    return repository.findActiveForOrder(orderId);
   }
 
   async function requireDeliveredOrder(orderId: string): Promise<Order> {
@@ -215,7 +227,7 @@ export function createRevisions({
     async submit(orderId, content) {
       const normalized = normalizeContent(content);
       await requireDeliveredOrder(orderId);
-      const active = await repository.findActiveForOrder(orderId);
+      const active = await getActiveForUpdate(orderId);
       if (active) {
         throw new DomainError("REVISION_ACTIVE_EXISTS", REVISION_ACTIVE_EXISTS_MESSAGE);
       }
@@ -223,7 +235,7 @@ export function createRevisions({
       const now = clock.now();
       const feeRequired = await feeRequiredAt(orderId, now);
       const fee = feeRequired
-        ? await assessFee(now)
+        ? await assessFee()
         : { feeStars: null, feeVersion: null };
       const request: RevisionRequest = {
         id: idSource.next(),
@@ -253,7 +265,7 @@ export function createRevisions({
     },
 
     async updateContent(id, content) {
-      const existing = await repository.getById(id);
+      const existing = await getLockedRequest(id);
       if (!existing) {
         throw new DomainError("REVISION_NOT_FOUND", REVISION_NOT_FOUND_MESSAGE);
       }
@@ -312,7 +324,7 @@ export function createRevisions({
     },
 
     async withdraw(id) {
-      const existing = await repository.getById(id);
+      const existing = await getLockedRequest(id);
       if (!existing) {
         throw new DomainError("REVISION_NOT_FOUND", REVISION_NOT_FOUND_MESSAGE);
       }
@@ -336,7 +348,7 @@ export function createRevisions({
     },
 
     async markFeeRequired(id) {
-      const existing = await repository.getById(id);
+      const existing = await getLockedRequest(id);
       if (!existing) {
         throw new DomainError("REVISION_NOT_FOUND", REVISION_NOT_FOUND_MESSAGE);
       }
@@ -345,7 +357,7 @@ export function createRevisions({
       }
       if (existing.feeRequired) return existing;
       const now = clock.now();
-      const fee = await assessFee(now);
+      const fee = await assessFee();
       const next: RevisionRequest = {
         ...existing,
         feeRequired: true,
@@ -361,7 +373,7 @@ export function createRevisions({
     },
 
     async confirmFree(id) {
-      const existing = await repository.getById(id);
+      const existing = await getLockedRequest(id);
       if (!existing) {
         throw new DomainError("REVISION_NOT_FOUND", REVISION_NOT_FOUND_MESSAGE);
       }
@@ -390,7 +402,7 @@ export function createRevisions({
     },
 
     async confirmFee(id) {
-      const existing = await repository.getById(id);
+      const existing = await getLockedRequest(id);
       if (!existing) {
         throw new DomainError("REVISION_NOT_FOUND", REVISION_NOT_FOUND_MESSAGE);
       }
@@ -405,7 +417,7 @@ export function createRevisions({
         Number.isInteger(existing.feeVersion) &&
         existing.feeVersion! > 0
           ? { feeStars: existing.feeStars!, feeVersion: existing.feeVersion! }
-          : await assessFee(now);
+          : await assessFee();
       const confirmed: RevisionRequest = {
         ...existing,
         status: "confirmed",
@@ -425,7 +437,7 @@ export function createRevisions({
     },
 
     async markDeadlineMissed(id) {
-      const existing = await repository.getById(id);
+      const existing = await getLockedRequest(id);
       if (!existing) {
         throw new DomainError("REVISION_NOT_FOUND", REVISION_NOT_FOUND_MESSAGE);
       }
@@ -448,7 +460,7 @@ export function createRevisions({
     },
 
     async fulfil(id) {
-      const existing = await repository.getById(id);
+      const existing = await getLockedRequest(id);
       if (!existing) {
         throw new DomainError("REVISION_NOT_FOUND", REVISION_NOT_FOUND_MESSAGE);
       }

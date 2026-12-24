@@ -127,6 +127,7 @@ export function isOrderOverdue(order: Order, now: Date): boolean {
 
 export interface Orders {
   createDraft(customerPhone: string): Promise<Order>;
+  lock?(orderId: string): Promise<Order | null>;
   updateDraft(orderId: string, patch: DraftPatch): Promise<Order>;
   offerOptions(orderId: string): Promise<PriceOptions>;
   choose(orderId: string, shownVersion: number, rush: boolean): Promise<PricingChoice<Order>>;
@@ -188,6 +189,11 @@ export interface PriceOptions {
   rushTotal: number;
 }
 
+export interface RevisionFeeAssessment {
+  feeStars: number;
+  feeVersion: number;
+}
+
 export type PricingChoice<T> =
   | { kind: "bound"; value: T }
   | { kind: "changed"; options: PriceOptions };
@@ -226,6 +232,7 @@ export interface Pricing {
   ): Promise<PricingChoice<VersionedQuote>>;
   getCurrent(): Promise<PriceVersion | null>;
   getVersion(version: number): Promise<PriceVersion | null>;
+  assessRevisionFee(): Promise<RevisionFeeAssessment>;
   editor(): Promise<PricingEditor>;
   publish(
     manager: { chatId: string },
@@ -400,6 +407,12 @@ export function createPricing(options?: PricingOptions): Pricing {
       async getVersion(version) {
         return version === 1 ? structuredClone(VERSION_ONE) : null;
       },
+      async assessRevisionFee() {
+        return {
+          feeStars: VERSION_ONE.revisionFee,
+          feeVersion: VERSION_ONE.version,
+        };
+      },
       async editor() {
         return {
           current: structuredClone(VERSION_ONE),
@@ -526,6 +539,19 @@ export function createPricing(options?: PricingOptions): Pricing {
     getVersion(version) {
       return repository.getVersion(version);
     },
+    async assessRevisionFee() {
+      const current =
+        typeof repository.lockCurrentForShare === "function"
+          ? await repository.lockCurrentForShare()
+          : await repository.getCurrent();
+      if (!current) {
+        throw new DomainError("PRICING_UNAVAILABLE", "قیمت‌ها در دسترس نیستند.");
+      }
+      return {
+        feeStars: current.revisionFee,
+        feeVersion: current.version,
+      };
+    },
     async editor() {
       const current = await currentVersion();
       const versions = await repository.listVersions();
@@ -610,6 +636,12 @@ export function createOrders({ repository, pricing, clock, idSource }: OrdersDep
   }
 
   return {
+    lock(orderId) {
+      return typeof repository.lockById === "function"
+        ? repository.lockById(orderId)
+        : repository.getById(orderId);
+    },
+
     async createDraft(customerPhone) {
       const now = clock.now();
       const order: Order = {

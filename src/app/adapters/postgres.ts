@@ -751,10 +751,28 @@ export function createRevisionsRepository(db: Queryable): RevisionsRepository {
       return result.rows[0] ? mapRevision(result.rows[0]) : null;
     },
 
+    async lockById(id) {
+      if (!looksLikeUuid(id)) return null;
+      const result = await db.query(
+        `SELECT ${REVISION_COLUMNS} FROM revision_requests WHERE id=$1 FOR UPDATE`,
+        [id],
+      );
+      return result.rows[0] ? mapRevision(result.rows[0]) : null;
+    },
+
     async findActiveForOrder(orderId) {
       if (!looksLikeUuid(orderId)) return null;
       const result = await db.query(
         `SELECT ${REVISION_COLUMNS} FROM revision_requests WHERE order_id=$1 AND status IN ('submitted','confirmed') LIMIT 1`,
+        [orderId],
+      );
+      return result.rows[0] ? mapRevision(result.rows[0]) : null;
+    },
+
+    async lockActiveForOrder(orderId) {
+      if (!looksLikeUuid(orderId)) return null;
+      const result = await db.query(
+        `SELECT ${REVISION_COLUMNS} FROM revision_requests WHERE order_id=$1 AND status IN ('submitted','confirmed') LIMIT 1 FOR UPDATE`,
         [orderId],
       );
       return result.rows[0] ? mapRevision(result.rows[0]) : null;

@@ -164,7 +164,7 @@ describe("spec-05-ticket-02 Revision Fee invoice at submission", () => {
     expect(revisionFeePaymentJobs(world, existing)).toHaveLength(1);
   });
 
-  it("rolls back the Submitted request and schedules no payment job when createInvoiceLink fails in the submission transaction", async () => {
+  it("keeps the Submitted request and durable invoice.ensure work when createInvoiceLink fails after commit", async () => {
     const { world, order } = await createDeliveredBotWorld(
       "fee-invoice-rollback",
       OUTSIDE_WINDOW,
@@ -181,10 +181,18 @@ describe("spec-05-ticket-02 Revision Fee invoice at submission", () => {
       rejected = true;
     }
     expect(rejected).toBe(true);
-    expect(await world.revisions.findActiveForOrder(order.id)).toBeNull();
+    expect(await world.revisions.findActiveForOrder(order.id)).toMatchObject({
+      status: "submitted",
+      feeRequired: true,
+      feeStars: 100,
+      feeVersion: 1,
+    });
     expect(revisionFeeInvoicesFor(world, order.id)).toEqual([]);
     expect(world.paymentsRepository.invoicesForOrder(order.id)).toEqual([]);
     expect(world.gateway.invoiceLinks).toHaveLength(0);
+    expect(
+      world.scheduler.jobs.filter((job: any) => job.kind === "invoice.ensure"),
+    ).toHaveLength(1);
     expect(
       world.scheduler.jobs.filter((job: any) => job.kind === "telegram.send_message"),
     ).toEqual([]);

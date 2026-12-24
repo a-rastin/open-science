@@ -228,6 +228,7 @@ export async function seedDeliverable(
 }
 
 export function makeRevisionRequest(orderId: string, overrides: Record<string, any> = {}) {
+  const feeRequired = overrides.feeRequired ?? false;
   return {
     id: `revision-${orderId}`,
     orderId,
@@ -238,7 +239,9 @@ export function makeRevisionRequest(orderId: string, overrides: Record<string, a
     docxFileName: null,
     docxFileSize: null,
     docxUpdatedAt: null,
-    feeRequired: false,
+    feeRequired,
+    feeStars: feeRequired ? 100 : null,
+    feeVersion: feeRequired ? 1 : null,
     chargeKind: null,
     confirmedAt: null,
     fulfilledAt: null,

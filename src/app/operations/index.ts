@@ -199,7 +199,6 @@ const NO_RELEASED_DELIVERABLE_MESSAGE =
 const REVISION_INTAKE_PROMPT =
   "لطفاً متن درخواست بازنگری خود را بنویسید یا یک فایل docx بفرستید. می‌توانید متن و فایل docx را با هم بفرستید.";
 const REVISION_WITHDRAWN_MESSAGE = "درخواست بازنگری شما پس گرفته شد.";
-const REVISION_FEE_STARS = 100;
 const REVISION_FEE_LABEL = "هزینهٔ بازنگری";
 const REVISION_FEE_ALREADY_PAID_MESSAGE =
   "هزینهٔ بازنگری این درخواست قبلاً پرداخت و ثبت شده است.";
@@ -213,7 +212,7 @@ const REVISION_REQUEST_NOT_FOUND_MESSAGE = "درخواست بازنگری یاف
 const REVISION_NOT_CONFIRMABLE_MESSAGE =
   "این درخواست بازنگری در وضعیت فعلی قابل تأیید نیست.";
 const REVISION_FEE_UNPAID_MESSAGE =
-  "هزینهٔ بازنگری این درخواست پرداخت نشده است؛ لطفاً پس از پرداخت مشتری دوباره تلاش کنید.";
+  "هزینهٔ بازنگری هنوز پرداخت نشده است.";
 const DEPOSIT_INVOICE_LABEL = "پیش‌پرداخت نگارش پروپوزال";
 const DEPOSIT_PAYMENT_MESSAGE_TEXT =
   "پیش‌پرداخت سفارش شما آمادهٔ پرداخت است.";
@@ -221,7 +220,8 @@ const DEPOSIT_PAYMENT_BUTTON_LABEL = "پرداخت پیش‌پرداخت";
 
 interface InvoiceEnsurePayload {
   orderId: string;
-  purpose: "deposit" | "final_payment";
+  purpose: "deposit" | "final_payment" | "revision_fee";
+  revisionRequestId?: string | null;
   invoiceId: string;
   chatId: string;
   messageKey: string;
@@ -327,7 +327,7 @@ function orderDetailText(order: Order): string {
 
 function revisionFeeStatusText(request: RevisionRequest): string {
   return request.feeRequired
-    ? "وضعیت هزینهٔ بازنگری: نیازمند پرداخت هزینه ۱۰۰ ستاره است."
+    ? `وضعیت هزینهٔ بازنگری: نیازمند پرداخت هزینه ${toPersianDigits(request.feeStars ?? 0)} ستاره است.`
     : "وضعیت هزینهٔ بازنگری: رایگان است و هزینه ندارد.";
 }
 
@@ -662,13 +662,33 @@ export function createOperations({
     };
   }
 
+  function buildRevisionFeeInvoiceEnsurePayload(
+    request: RevisionRequest,
+    chatId: string,
+  ): InvoiceEnsurePayload {
+    const invoiceId = idSource.next();
+    return {
+      orderId: request.orderId,
+      purpose: "revision_fee",
+      revisionRequestId: request.id,
+      invoiceId,
+      chatId,
+      messageKey: `invoice:revision_fee:${request.id}:send`,
+    };
+  }
+
   function scheduleInvoiceEnsure(
     scope: OperationsScope,
     payload: InvoiceEnsurePayload,
   ): Promise<void> {
+    const targetId =
+      payload.purpose === "revision_fee"
+        ? payload.revisionRequestId
+        : payload.orderId;
+    if (!targetId) throw new Error("Invalid invoice.ensure target");
     return scope.scheduler.schedule({
       kind: "invoice.ensure",
-      dedupeKey: `invoice:${payload.purpose}:${payload.orderId}:ensure`,
+      dedupeKey: `invoice:${payload.purpose}:${targetId}:ensure`,
       runAt: clock.now(),
       payload,
       ...INVOICE_ENSURE_JOB,
@@ -697,6 +717,7 @@ export function createOperations({
           orderId: invoice.orderId,
           invoiceId: invoice.id,
           purpose: invoice.purpose,
+          revisionRequestId: invoice.revisionRequestId,
         },
       },
       ...TELEGRAM_MESSAGE_JOB,
@@ -705,13 +726,36 @@ export function createOperations({
 
   async function invoiceTargetEligible(
     scope: OperationsScope,
-    orderId: string,
-    purpose: "deposit" | "final_payment",
-  ): Promise<{ order: Order; amountStars: number } | null> {
-    const order = await scope.orders.get(orderId);
+    target: {
+      orderId: string;
+      purpose: "deposit" | "final_payment" | "revision_fee";
+      revisionRequestId?: string | null;
+    },
+  ): Promise<{ amountStars: number } | null> {
+    if (target.purpose === "revision_fee") {
+      const revisions = availableRevisions(scope);
+      const revisionRequestId = target.revisionRequestId ?? null;
+      if (!revisions || !revisionRequestId) return null;
+      const request = await revisions.get(revisionRequestId);
+      if (!request || request.orderId !== target.orderId) return null;
+      if (request.status !== "submitted" || !request.feeRequired) return null;
+      const feeStars = request.feeStars;
+      if (!Number.isInteger(feeStars) || (feeStars ?? 0) <= 0) return null;
+      const order = await scope.orders.get(target.orderId);
+      if (!order || order.state !== "delivered") return null;
+      const applied = await scope.payments.findApplied({
+        orderId: target.orderId,
+        purpose: "revision_fee",
+        revisionRequestId,
+      });
+      if (applied) return null;
+      return { amountStars: feeStars as number };
+    }
+
+    const order = await scope.orders.get(target.orderId);
     if (!order) return null;
     let amountStars: number;
-    if (purpose === "deposit") {
+    if (target.purpose === "deposit") {
       if (!isCompleteDraft(order)) return null;
       amountStars = order.depositStars;
     } else {
@@ -723,9 +767,12 @@ export function createOperations({
       }
       amountStars = order.finalPaymentStars;
     }
-    const applied = await scope.payments.findApplied({ orderId, purpose });
+    const applied = await scope.payments.findApplied({
+      orderId: target.orderId,
+      purpose: target.purpose,
+    });
     if (applied) return null;
-    return { order, amountStars };
+    return { amountStars };
   }
 
   function invoiceEnsureMessage(
@@ -734,6 +781,12 @@ export function createOperations({
   ): OutgoingMessage {
     if (payload.purpose === "deposit") {
       return depositPaymentMessage(payload.chatId, invoice);
+    }
+    if (payload.purpose === "revision_fee") {
+      return {
+        chatId: payload.chatId,
+        ...revisionFeePaymentMessage(invoice),
+      };
     }
     return {
       chatId: payload.chatId,
@@ -749,17 +802,29 @@ export function createOperations({
   ): Promise<OutgoingMessage | null> {
     if (
       !payload ||
-      (payload.purpose !== "deposit" && payload.purpose !== "final_payment") ||
+      (payload.purpose !== "deposit" &&
+        payload.purpose !== "final_payment" &&
+        payload.purpose !== "revision_fee") ||
       typeof payload.orderId !== "string" ||
       typeof payload.invoiceId !== "string" ||
-      typeof payload.chatId !== "string"
+      typeof payload.chatId !== "string" ||
+      (payload.purpose === "revision_fee" &&
+        (typeof payload.revisionRequestId !== "string" ||
+          payload.revisionRequestId.length === 0))
     ) {
       throw new Error("Invalid invoice.ensure job payload");
     }
-    const target = {
-      orderId: payload.orderId,
-      purpose: payload.purpose,
-    };
+    const target =
+      payload.purpose === "revision_fee"
+        ? {
+            orderId: payload.orderId,
+            purpose: payload.purpose,
+            revisionRequestId: payload.revisionRequestId!,
+          }
+        : {
+            orderId: payload.orderId,
+            purpose: payload.purpose,
+          };
     const encodedPayload = invoicePayload(payload.invoiceId);
     const messageKey =
       typeof payload.messageKey === "string" && payload.messageKey.length > 0
@@ -767,11 +832,7 @@ export function createOperations({
         : `invoice:${payload.invoiceId}:send`;
 
     const initial = await uow.run(async (scope) => {
-      const eligible = await invoiceTargetEligible(
-        scope,
-        payload.orderId,
-        payload.purpose,
-      );
+      const eligible = await invoiceTargetEligible(scope, target);
       if (!eligible) return null;
       const existing = await scope.payments.getInvoiceForTargetForUpdate(target);
       if (!existing) return { eligible };
@@ -795,7 +856,9 @@ export function createOperations({
           label:
             payload.purpose === "final_payment"
               ? FINAL_PAYMENT_INVOICE_LABEL
-              : DEPOSIT_INVOICE_LABEL,
+              : payload.purpose === "revision_fee"
+                ? REVISION_FEE_LABEL
+                : DEPOSIT_INVOICE_LABEL,
           amount: initial.eligible.amountStars,
         },
       ],
@@ -803,11 +866,7 @@ export function createOperations({
     });
 
     const finalized = await uow.run(async (scope) => {
-      const eligible = await invoiceTargetEligible(
-        scope,
-        payload.orderId,
-        payload.purpose,
-      );
+      const eligible = await invoiceTargetEligible(scope, target);
       if (!eligible) return null;
       const existing = await scope.payments.getInvoiceForTargetForUpdate(target);
       if (existing) return { message: null as OutgoingMessage | null };
@@ -849,42 +908,7 @@ export function createOperations({
     }
   }
 
-  function ensureRevisionFeeInvoice(
-    scope: OperationsScope,
-    request: RevisionRequest,
-  ): Promise<Invoice> {
-    return ensureInvoice({
-      payments: scope.payments,
-      gateway,
-      idSource,
-      target: {
-        orderId: request.orderId,
-        purpose: "revision_fee",
-        revisionRequestId: request.id,
-      },
-      amountStars: REVISION_FEE_STARS,
-      label: REVISION_FEE_LABEL,
-    });
-  }
 
-  async function scheduleRevisionFeePayment(
-    scope: OperationsScope,
-    chatId: string,
-    invoice: Invoice,
-  ): Promise<OutgoingMessage> {
-    const payload: OutgoingMessage = {
-      chatId,
-      ...revisionFeePaymentMessage(invoice),
-    };
-    await scope.scheduler.schedule({
-      kind: "telegram.send_message",
-      dedupeKey: `invoice:${invoice.id}:send`,
-      runAt: clock.now(),
-      payload,
-      ...TELEGRAM_MESSAGE_JOB,
-    });
-    return payload;
-  }
 
   async function requestDepositPayment(chatId: string) {
     const conversation = await uow.run((scope) => scope.conversations.get(chatId));
@@ -1196,10 +1220,10 @@ export function createOperations({
     const result = await uow.run(async (scope) => {
       const request = await scope.revisions?.get(requestId);
       if (!request || request.status !== "submitted") {
-        return { reply: REVISION_FEE_STALE_MESSAGE };
+        return { reply: REVISION_FEE_STALE_MESSAGE, payload: null };
       }
       if (!request.feeRequired) {
-        return { reply: REVISION_FEE_NOT_REQUIRED_MESSAGE };
+        return { reply: REVISION_FEE_NOT_REQUIRED_MESSAGE, payload: null };
       }
       const applied = await scope.payments.findApplied({
         orderId: request.orderId,
@@ -1207,17 +1231,19 @@ export function createOperations({
         revisionRequestId: request.id,
       });
       if (applied) {
-        return { reply: REVISION_FEE_ALREADY_PAID_MESSAGE };
+        return { reply: REVISION_FEE_ALREADY_PAID_MESSAGE, payload: null };
       }
-      const invoice = await ensureRevisionFeeInvoice(scope, request);
-      const message = await scheduleRevisionFeePayment(scope, chatId, invoice);
-      return { message, reply: null };
+      const payload = buildRevisionFeeInvoiceEnsurePayload(request, chatId);
+      await scheduleInvoiceEnsure(scope, payload);
+      return { reply: null, payload };
     });
     if (result.reply) {
       await send(chatId, result.reply);
       return;
     }
-    if (result.message) await attemptMessage(result.message);
+    if (result.payload) {
+      await attemptInvoiceEnsure(result.payload, { rethrow: true });
+    }
   }
 
   async function withdrawRevisionRequest(chatId: string, requestId: string) {
@@ -1281,11 +1307,25 @@ export function createOperations({
     const content = revisionContentFromUpdate(update);
     try {
       const result = await uow.run(async (scope) => {
-        const revisions = availableRevisions(scope)!;
+        const revisions = availableRevisions(scope);
+        if (!revisions) return { stale: true as const };
+        if (typeof scope.conversations.lock === "function") {
+          await scope.conversations.lock(chatId);
+        }
+        const order = scope.orders.lock
+          ? await scope.orders.lock(orderId)
+          : await scope.orders.get(orderId);
+        if (!order || order.state !== "delivered") {
+          return { stale: true as const };
+        }
+        const active = await revisions.findActiveForOrder(orderId);
+        if (active && active.status !== "submitted") {
+          return { stale: true as const };
+        }
         let request: RevisionRequest;
         let updated = false;
-        if (state.active) {
-          request = await revisions.updateContent(state.active.id, content);
+        if (active) {
+          request = await revisions.updateContent(active.id, content);
           updated = true;
         } else {
           request = await revisions.submit(orderId, content);
@@ -1305,14 +1345,20 @@ export function createOperations({
             backoffMs: 5_000,
           });
         }
-        let paymentMessage: OutgoingMessage | null = null;
+        let ensurePayload: InvoiceEnsurePayload | null = null;
         if (!updated && request.feeRequired) {
-          const invoice = await ensureRevisionFeeInvoice(scope, request);
-          paymentMessage = await scheduleRevisionFeePayment(scope, chatId, invoice);
+          ensurePayload = buildRevisionFeeInvoiceEnsurePayload(request, chatId);
+          await scheduleInvoiceEnsure(scope, ensurePayload);
         }
-        return { request, updated, paymentMessage };
+        return { stale: false as const, request, updated, ensurePayload };
       });
-      if (result.paymentMessage) await attemptMessage(result.paymentMessage);
+      if (result.stale) {
+        await send(chatId, STALE_CALLBACK_MESSAGE);
+        return;
+      }
+      if (result.ensurePayload) {
+        await attemptInvoiceEnsure(result.ensurePayload, { rethrow: true });
+      }
       const replyMarkup =
         result.request.status === "submitted" && result.request.feeRequired
           ? revisionFeePayKeyboard(result.request.id)
@@ -1323,6 +1369,15 @@ export function createOperations({
         replyMarkup,
       );
     } catch (error) {
+      if (isDomainError(error, "PRICING_UNAVAILABLE")) {
+        await send(
+          chatId,
+          error instanceof DomainError
+            ? error.message
+            : PRICING_UNAVAILABLE_MESSAGE,
+        );
+        return;
+      }
       if (
         error instanceof Error &&
         REVISION_INTAKE_ERROR_CODES.has((error as { code?: string }).code ?? "")
@@ -1403,7 +1458,7 @@ export function createOperations({
 
   async function confirmRevision(revisionId: string) {
     let unpaid = false;
-    let resendMessage: OutgoingMessage | null = null;
+    let ensurePayload: InvoiceEnsurePayload | null = null;
     const confirmed = await uow.run(async (scope) => {
       const revisions = availableRevisions(scope);
       if (!revisions) {
@@ -1415,6 +1470,9 @@ export function createOperations({
       }
       if (existing.status !== "submitted") {
         throw new DomainError("REVISION_NOT_EDITABLE", REVISION_NOT_CONFIRMABLE_MESSAGE);
+      }
+      if (scope.orders.lock) {
+        await scope.orders.lock(existing.orderId);
       }
 
       const free = await revisions.confirmFree(revisionId);
@@ -1432,23 +1490,22 @@ export function createOperations({
       }
 
       const feeRequest = await revisions.markFeeRequired(revisionId);
-      const invoice = await ensureRevisionFeeInvoice(scope, feeRequest);
       const applied = await scope.payments.findApplied({
         orderId: feeRequest.orderId,
         purpose: "revision_fee",
         revisionRequestId: feeRequest.id,
       });
-      if (!applied) {
+      if (!applied || applied.amountStars !== feeRequest.feeStars) {
         const order = await scope.orders.get(feeRequest.orderId);
         const chatId =
           order && scope.customers.findChatByPhone
             ? await scope.customers.findChatByPhone(order.customerPhone)
             : null;
-        resendMessage = await scheduleRevisionFeePayment(
-          scope,
+        ensurePayload = buildRevisionFeeInvoiceEnsurePayload(
+          feeRequest,
           chatId ?? "",
-          invoice,
         );
+        await scheduleInvoiceEnsure(scope, ensurePayload);
         unpaid = true;
         return null;
       }
@@ -1466,7 +1523,9 @@ export function createOperations({
       return paid;
     });
     if (unpaid) {
-      if (resendMessage) await attemptMessage(resendMessage);
+      if (ensurePayload) {
+        await attemptInvoiceEnsure(ensurePayload, { rethrow: false });
+      }
       throw new DomainError("REVISION_FEE_UNPAID", REVISION_FEE_UNPAID_MESSAGE);
     }
     return confirmed!;
@@ -1841,12 +1900,6 @@ export function createOperations({
     if (update.totalAmount !== invoice.amountStars) return reject(AMOUNT_MESSAGE);
 
     if (invoice.purpose === "revision_fee") {
-      if (
-        invoice.amountStars !== REVISION_FEE_STARS ||
-        update.totalAmount !== REVISION_FEE_STARS
-      ) {
-        return reject(AMOUNT_MESSAGE);
-      }
       const revision = await uow.run(async (scope) => {
         const revisions = availableRevisions(scope);
         if (!revisions || !invoice.revisionRequestId) return null;
@@ -1860,6 +1913,15 @@ export function createOperations({
       }
       if (!revision.feeRequired) {
         return reject(REVISION_FEE_NOT_REQUIRED_MESSAGE);
+      }
+      const frozenFee = revision.feeStars;
+      if (
+        !Number.isInteger(frozenFee) ||
+        (frozenFee ?? 0) <= 0 ||
+        invoice.amountStars !== frozenFee ||
+        update.totalAmount !== frozenFee
+      ) {
+        return reject(AMOUNT_MESSAGE);
       }
       const applied = await uow.run((scope) =>
         scope.payments.findApplied({
@@ -1962,10 +2024,13 @@ export function createOperations({
         });
         if (!recorded.isNew) return;
 
+        const frozenFee = revision.feeStars;
         if (
           update.currency !== "XTR" ||
           update.totalAmount !== invoice.amountStars ||
-          invoice.amountStars !== REVISION_FEE_STARS
+          !Number.isInteger(frozenFee) ||
+          (frozenFee ?? 0) <= 0 ||
+          invoice.amountStars !== frozenFee
         ) {
           logPaymentAnomaly(
             "invoice_mismatch",
@@ -2175,23 +2240,31 @@ export function createOperations({
     try {
       if (job.kind === "telegram.send_message") {
         const payload = job.payload as OutgoingMessage & {
-          invoiceCheck?: { orderId?: string; purpose?: string };
+          invoiceCheck?: {
+            orderId?: string;
+            purpose?: string;
+            revisionRequestId?: string | null;
+          };
         };
         let suppressed = false;
         if (payload?.invoiceCheck) {
           const check = payload.invoiceCheck;
           if (
             (check.purpose === "deposit" ||
-              check.purpose === "final_payment") &&
+              check.purpose === "final_payment" ||
+              check.purpose === "revision_fee") &&
             typeof check.orderId === "string"
           ) {
             const eligible = await uow.run(async (scope) => {
               return (
-                (await invoiceTargetEligible(
-                  scope,
-                  check.orderId!,
-                  check.purpose as "deposit" | "final_payment",
-                )) !== null
+                (await invoiceTargetEligible(scope, {
+                  orderId: check.orderId!,
+                  purpose: check.purpose as
+                    | "deposit"
+                    | "final_payment"
+                    | "revision_fee",
+                  revisionRequestId: check.revisionRequestId ?? null,
+                })) !== null
               );
             });
             suppressed = !eligible;
