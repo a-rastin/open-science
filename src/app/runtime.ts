@@ -181,6 +181,7 @@ export async function startRuntime(
     logger,
   });
 
+  const pricing = postgresEnv.createPricingModule(pool);
   const orders = postgresEnv.createOrdersModule(pool);
   const payments = postgresEnv.createPaymentsModule(pool);
   const deliverables = postgresEnv.createDeliverablesModule(pool);
@@ -191,6 +192,7 @@ export async function startRuntime(
     managerAuth,
     gateway,
     clock,
+    pricing,
     orders,
     payments,
     deliverables,

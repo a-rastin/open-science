@@ -167,10 +167,35 @@ export interface PriceVersion {
 export interface PricingRepository {
   getCurrent(): Promise<PriceVersion | null>;
   getVersion(version: number): Promise<PriceVersion | null>;
+  lockCurrentForUpdate(): Promise<PriceVersion | null>;
+  findByFormId(formId: string): Promise<PriceVersion | null>;
+  listVersions(): Promise<PriceVersion[]>;
+  commitPublication(version: PriceVersion): Promise<void>;
+  transaction?<T>(work: (repository: PricingRepository) => Promise<T>): Promise<T>;
 }
 
 export interface VersionedQuote extends Quote {
   version: number;
+}
+
+export interface PriceList {
+  professionalBase: number;
+  clinicalBase: number;
+  rushSurcharge: number;
+  revisionFee: number;
+}
+
+export interface InvoiceLimits {
+  minStars: number;
+  maxStars: number;
+}
+
+export type PriceListField = keyof PriceList;
+export type PriceListErrors = Partial<Record<PriceListField, string>>;
+
+export interface PricingEditor {
+  current: PriceVersion;
+  versions: PriceVersion[];
 }
 
 export interface Pricing {
@@ -181,6 +206,13 @@ export interface Pricing {
   }): VersionedQuote | Promise<VersionedQuote>;
   getCurrent(): Promise<PriceVersion | null>;
   getVersion(version: number): Promise<PriceVersion | null>;
+  editor(): Promise<PricingEditor>;
+  publish(
+    manager: { chatId: string },
+    formId: string,
+    prices: PriceList,
+  ): Promise<PriceVersion>;
+  priceErrors(prices: PriceList): PriceListErrors;
 }
 
 const VERSION_ONE: PriceVersion = {
@@ -212,9 +244,81 @@ function quoteFromVersion(
   return { totalStars, depositStars: half, finalPaymentStars: half };
 }
 
+const DEFAULT_INVOICE_LIMITS: InvoiceLimits = {
+  minStars: 1,
+  maxStars: 10_000,
+};
+
+const UUID_V4_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+export function validatePriceList(
+  prices: PriceList,
+  limits: InvoiceLimits,
+): PriceListErrors {
+  const errors: PriceListErrors = {};
+  const validBase = (value: number) =>
+    Number.isSafeInteger(value) && value > 0 && value % 2 === 0;
+  const validSurcharge = (value: number) =>
+    Number.isSafeInteger(value) && value >= 0 && value % 2 === 0;
+  const validFee = (value: number) => Number.isSafeInteger(value) && value > 0;
+  const inLimits = (value: number) =>
+    value >= limits.minStars && value <= limits.maxStars;
+
+  if (!validBase(prices.professionalBase)) {
+    errors.professionalBase = "مبلغ پایه باید عددی زوج و بزرگ‌تر از صفر باشد.";
+  }
+  if (!validBase(prices.clinicalBase)) {
+    errors.clinicalBase = "مبلغ پایه باید عددی زوج و بزرگ‌تر از صفر باشد.";
+  }
+  if (!validSurcharge(prices.rushSurcharge)) {
+    errors.rushSurcharge = "هزینهٔ اضافی سفارش فوری باید عددی زوج و نامنفی باشد.";
+  }
+  if (!validFee(prices.revisionFee)) {
+    errors.revisionFee = "هزینهٔ بازنگری باید عددی بزرگ‌تر از صفر باشد.";
+  }
+
+  const degrees: Array<["professionalBase" | "clinicalBase", number]> = [
+    ["professionalBase", prices.professionalBase],
+    ["clinicalBase", prices.clinicalBase],
+  ];
+  for (const [field, base] of degrees) {
+    if (!validBase(base)) continue;
+    if (!inLimits(base / 2)) {
+      errors[field] = "مبلغ پایه با محدودهٔ مجاز پرداخت تلگرام سازگار نیست.";
+    }
+  }
+
+  if (
+    validBase(prices.professionalBase) &&
+    validBase(prices.clinicalBase) &&
+    validSurcharge(prices.rushSurcharge)
+  ) {
+    for (const [, base] of degrees) {
+      const total = base + prices.rushSurcharge;
+      if (!Number.isSafeInteger(total)) {
+        errors.rushSurcharge =
+          "مجموع مبلغ پایه و هزینهٔ اضافی بیش از حد مجاز است.";
+        continue;
+      }
+      if (!inLimits(total / 2)) {
+        errors.rushSurcharge =
+          "هزینهٔ اضافی سفارش فوری با محدودهٔ مجاز پرداخت تلگرام سازگار نیست.";
+      }
+    }
+  }
+
+  if (validFee(prices.revisionFee) && !inLimits(prices.revisionFee)) {
+    errors.revisionFee = "هزینهٔ بازنگری با محدودهٔ مجاز پرداخت تلگرام سازگار نیست.";
+  }
+
+  return errors;
+}
+
 export interface PricingOptions {
   repository: PricingRepository;
   clock?: { now(): Date };
+  invoiceLimits?: InvoiceLimits;
 }
 
 export function createPricing(options?: PricingOptions): Pricing {
@@ -232,10 +336,24 @@ export function createPricing(options?: PricingOptions): Pricing {
       async getVersion(version) {
         return version === 1 ? structuredClone(VERSION_ONE) : null;
       },
+      async editor() {
+        return {
+          current: structuredClone(VERSION_ONE),
+          versions: [structuredClone(VERSION_ONE)],
+        };
+      },
+      async publish() {
+        throw new DomainError("PRICING_UNAVAILABLE", "قیمت‌ها در دسترس نیستند.");
+      },
+      priceErrors(prices) {
+        return validatePriceList(prices, DEFAULT_INVOICE_LIMITS);
+      },
     };
   }
 
   const { repository } = options;
+  const clock = options.clock ?? { now: () => new Date() };
+  const invoiceLimits = options.invoiceLimits ?? DEFAULT_INVOICE_LIMITS;
   async function currentVersion(): Promise<PriceVersion> {
     const current = await repository.getCurrent();
     if (!current) {
@@ -250,6 +368,58 @@ export function createPricing(options?: PricingOptions): Pricing {
     const current = await currentVersion();
     return { version: current.version, ...quoteFromVersion(current, input) };
   }
+  async function publish(
+    manager: { chatId: string },
+    formId: string,
+    prices: PriceList,
+  ): Promise<PriceVersion> {
+    const errors = validatePriceList(prices, invoiceLimits);
+    if (Object.keys(errors).length > 0) {
+      throw new DomainError("INVALID_PRICE_LIST", "فهرست قیمت‌ها نامعتبر است.");
+    }
+    if (typeof manager?.chatId !== "string" || manager.chatId.length === 0) {
+      throw new DomainError("INVALID_INPUT", "شناسهٔ مدیر نامعتبر است.");
+    }
+    if (!UUID_V4_RE.test(formId)) {
+      throw new DomainError("INVALID_INPUT", "شناسهٔ فرم نامعتبر است.");
+    }
+
+    const run = async (repo: PricingRepository): Promise<PriceVersion> => {
+      const current = await repo.lockCurrentForUpdate();
+      if (!current) {
+        throw new DomainError("PRICING_UNAVAILABLE", "قیمت‌ها در دسترس نیستند.");
+      }
+      const existing = await repo.findByFormId(formId);
+      if (existing) {
+        const same =
+          existing.managerChatId === manager.chatId &&
+          existing.professionalBase === prices.professionalBase &&
+          existing.clinicalBase === prices.clinicalBase &&
+          existing.rushSurcharge === prices.rushSurcharge &&
+          existing.revisionFee === prices.revisionFee;
+        if (same) return existing;
+        throw new DomainError(
+          "PRICE_FORM_CONFLICT",
+          "این فرم قبلاً با مقادیر متفاوتی ثبت شده است.",
+        );
+      }
+      const next: PriceVersion = {
+        version: current.version + 1,
+        professionalBase: prices.professionalBase,
+        clinicalBase: prices.clinicalBase,
+        rushSurcharge: prices.rushSurcharge,
+        revisionFee: prices.revisionFee,
+        publishedAt: clock.now(),
+        managerChatId: manager.chatId,
+        formId,
+      };
+      await repo.commitPublication(next);
+      return next;
+    };
+
+    if (repository.transaction) return repository.transaction(run);
+    return run(repository);
+  }
   return {
     async quote(input) {
       const { version: _version, ...quote } = await quoteVersion(input);
@@ -261,6 +431,18 @@ export function createPricing(options?: PricingOptions): Pricing {
     },
     getVersion(version) {
       return repository.getVersion(version);
+    },
+    async editor() {
+      const current = await currentVersion();
+      const versions = await repository.listVersions();
+      return {
+        current,
+        versions: [...versions].sort((left, right) => right.version - left.version),
+      };
+    },
+    publish,
+    priceErrors(prices) {
+      return validatePriceList(prices, invoiceLimits);
     },
   };
 }

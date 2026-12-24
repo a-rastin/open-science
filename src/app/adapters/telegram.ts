@@ -4,7 +4,17 @@ import type { OperationsGateway, ReplyMarkup } from "../operations/index";
 import type { TelegramFileRef } from "../../modules/deliverables/index";
 import { TelegramError } from "../../modules/platform/index";
 
+export const TELEGRAM_XTR_INVOICE_LIMITS = {
+  minStars: 1,
+  maxStars: 10_000,
+} as const;
+
+export const TELEGRAM_XTR_INVOICE_LIMITS_SOURCE =
+  "https://core.telegram.org/bots/api#createinvoicelink";
+
 export interface TelegramBotGateway extends OperationsGateway {
+  readonly invoiceLimits: { minStars: number; maxStars: number };
+  readonly invoiceLimitsSource: string;
   sendMessage(input: {
     chatId: string;
     text: string;
@@ -137,6 +147,8 @@ export function createTelegramBotGateway({
   }
 
   return {
+    invoiceLimits: { ...TELEGRAM_XTR_INVOICE_LIMITS },
+    invoiceLimitsSource: TELEGRAM_XTR_INVOICE_LIMITS_SOURCE,
     async sendMessage(input) {
       const body: Record<string, unknown> = {
         chat_id: input.chatId,

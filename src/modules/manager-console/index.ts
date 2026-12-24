@@ -72,6 +72,37 @@ export function verifyCsrfToken(expected: string, submitted: string | undefined)
   return mismatch === 0;
 }
 
+export const PRICE_AMOUNT_FIELDS = [
+  "professional_base",
+  "clinical_base",
+  "rush_surcharge",
+  "revision_fee",
+] as const;
+
+export type PriceAmountField = (typeof PRICE_AMOUNT_FIELDS)[number];
+
+export const PRICE_FIELD_LABELS: Record<PriceAmountField, string> = {
+  professional_base: "دکتری حرفه‌ای",
+  clinical_base: "دکتری تخصصی بالینی",
+  rush_surcharge: "هزینهٔ اضافی سفارش فوری",
+  revision_fee: "هزینهٔ بازنگری",
+};
+
+export function normalizeStarAmount(raw: string): number | null {
+  if (typeof raw !== "string" || raw.length === 0) return null;
+  let ascii = "";
+  for (const character of raw) {
+    const code = character.codePointAt(0) ?? -1;
+    if (code >= 0x30 && code <= 0x39) ascii += character;
+    else if (code >= 0x06f0 && code <= 0x06f9) ascii += String(code - 0x06f0);
+    else if (code >= 0x0660 && code <= 0x0669) ascii += String(code - 0x0660);
+    else return null;
+  }
+  if (ascii.length === 0) return null;
+  const value = Number(ascii);
+  return Number.isSafeInteger(value) ? value : null;
+}
+
 async function sha256Hex(value: string): Promise<string> {
   const digest = await globalThis.crypto.subtle.digest(
     "SHA-256",

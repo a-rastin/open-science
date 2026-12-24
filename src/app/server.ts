@@ -11,8 +11,12 @@ import { join } from "node:path";
 import type { AppConfig } from "./config";
 import type { Logger } from "./logger";
 import {
+  PRICE_AMOUNT_FIELDS,
+  PRICE_FIELD_LABELS,
+  normalizeStarAmount,
   verifyCsrfToken,
   type ManagerAuthentication,
+  type PriceAmountField,
 } from "../modules/manager-console/index";
 import {
   DEGREE_LABELS,
@@ -24,6 +28,9 @@ import {
   type Order,
   type OrderListFilter,
   type Orders,
+  type PriceList,
+  type PriceVersion,
+  type Pricing,
 } from "../modules/ordering/index";
 import {
   PAYMENT_PURPOSE_LABELS,
@@ -57,6 +64,7 @@ export interface ServerDependencies {
   managerAuth: ManagerAuthentication;
   gateway: ServerGateway;
   clock: ServerClock;
+  pricing?: Pricing;
   orders?: Orders;
   payments?: Payments;
   deliverables?: Deliverables;
@@ -411,6 +419,7 @@ export function createServer({
   managerAuth,
   gateway,
   clock,
+  pricing,
   orders,
   payments,
   deliverables,
@@ -498,19 +507,18 @@ export function createServer({
     title: string,
     content: string,
     status = 200,
+    options: { logout?: boolean } = {},
   ): InjectResponse {
     const csrf = escapeHtml(session.csrfToken);
-    return render(
-      status,
-      title,
-      content,
-      {},
-      `<nav aria-label="ناوبری مدیریت"><a href="/manager/orders">سفارش‌ها</a><a href="/manager/revisions">بازنگری‌ها</a></nav>
-<form method="post" action="/manager/logout">
+    const nav = `<nav aria-label="ناوبری مدیریت"><a href="/manager/orders">سفارش‌ها</a><a href="/manager/revisions">بازنگری‌ها</a><a href="/manager/prices">قیمت‌ها</a></nav>`;
+    const logoutForm =
+      options.logout === false
+        ? ""
+        : `<form method="post" action="/manager/logout">
 <input type="hidden" name="csrf_token" value="${csrf}">
 <button type="submit">خروج</button>
-</form>`,
-    );
+</form>`;
+    return render(status, title, content, {}, `${nav}${logoutForm ? `\n${logoutForm}` : ""}`);
   }
 
   async function orderPaymentRows(orderId: string): Promise<Payment[]> {
@@ -945,6 +953,251 @@ ${confirmForm}
     });
   }
 
+  const PRICE_FORM_TO_LIST: Record<PriceAmountField, keyof PriceList> = {
+    professional_base: "professionalBase",
+    clinical_base: "clinicalBase",
+    rush_surcharge: "rushSurcharge",
+    revision_fee: "revisionFee",
+  };
+  const PRICE_LIST_TO_FORM: Record<keyof PriceList, PriceAmountField> = {
+    professionalBase: "professional_base",
+    clinicalBase: "clinical_base",
+    rushSurcharge: "rush_surcharge",
+    revisionFee: "revision_fee",
+  };
+  const PRICE_FORM_ID_PATTERN =
+    /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+  function priceUnavailablePage(
+    session: { csrfToken: string },
+    code: string,
+    message: string,
+  ): InjectResponse {
+    return dashboard(
+      session,
+      "قیمت‌ها در دسترس نیستند",
+      `<p class="error" role="alert" data-error-code="${escapeHtml(code)}">${escapeHtml(message)}</p>`,
+      409,
+      { logout: false },
+    );
+  }
+
+  function priceValidationErrorPage(
+    generalErrors: string[],
+    fieldErrors: Partial<Record<PriceAmountField, string>>,
+  ): InjectResponse {
+    const items: string[] = [];
+    for (const field of PRICE_AMOUNT_FIELDS) {
+      const message = fieldErrors[field];
+      if (message) {
+        items.push(
+          `<li data-error-field="${field}">${escapeHtml(message)}</li>`,
+        );
+      }
+    }
+    for (const message of generalErrors) {
+      items.push(`<li>${escapeHtml(message)}</li>`);
+    }
+    return render(
+      400,
+      "خطا در انتشار قیمت‌ها",
+      `<p class="error" role="alert">اطلاعات واردشده برای انتشار قیمت‌ها معتبر نیست.</p>
+<ul>${items.join("\n")}</ul>`,
+    );
+  }
+
+  async function pricesEditorPage(
+    session: { csrfToken: string },
+    savedVersion: number | undefined,
+  ): Promise<InjectResponse> {
+    if (!pricing) {
+      return render(404, "یافت نشد", "<p>صفحهٔ درخواستی یافت نشد.</p>");
+    }
+    let editor: { current: PriceVersion; versions: PriceVersion[] };
+    try {
+      editor = await pricing.editor();
+    } catch (error) {
+      const code = (error as { code?: string })?.code;
+      if (code === "PRICING_UNAVAILABLE") {
+        return priceUnavailablePage(
+          session,
+          code,
+          error instanceof Error ? error.message : "قیمت‌ها در دسترس نیستند.",
+        );
+      }
+      throw error;
+    }
+    const current = editor.current;
+    const savedBlock =
+      savedVersion !== undefined &&
+      Number.isSafeInteger(savedVersion) &&
+      savedVersion > 0
+        ? `<p class="flash">نسخهٔ ثبت‌شده: <strong>${toPersianDigits(savedVersion)}</strong></p>\n`
+        : "";
+    const currentBlock = `<p>نسخهٔ جاری: <strong>${toPersianDigits(current.version)}</strong></p>`;
+    const fieldMarkup = PRICE_AMOUNT_FIELDS.map((field) => {
+      const value = current[PRICE_FORM_TO_LIST[field]];
+      return `<div class="field">
+<label for="${field}">${PRICE_FIELD_LABELS[field]} (ستاره)</label>
+<input id="${field}" name="${field}" type="text" inputmode="numeric" value="${toPersianDigits(value)}" required>
+</div>`;
+    }).join("\n");
+    const historyItems = editor.versions.map((version) => {
+      const publisher = version.managerChatId
+        ? `شناسهٔ مدیر: ${escapeHtml(version.managerChatId)}`
+        : "راه‌اندازی اولیه";
+      return `<li>
+<span>نسخهٔ ${toPersianDigits(version.version)}</span>
+<span>${publisher}</span>
+<span>زمان انتشار: ${formatJalali(version.publishedAt)}</span>
+<span>${PRICE_FIELD_LABELS.professional_base}: ${toPersianDigits(version.professionalBase)} ستاره</span>
+<span>${PRICE_FIELD_LABELS.clinical_base}: ${toPersianDigits(version.clinicalBase)} ستاره</span>
+<span>${PRICE_FIELD_LABELS.rush_surcharge}: ${toPersianDigits(version.rushSurcharge)} ستاره</span>
+<span>${PRICE_FIELD_LABELS.revision_fee}: ${toPersianDigits(version.revisionFee)} ستاره</span>
+</li>`;
+    });
+    const historyMarkup =
+      historyItems.length > 0
+        ? `<ul>${historyItems.join("\n")}</ul>`
+        : "<p>نسخه‌ای ثبت نشده است.</p>";
+    return dashboard(
+      session,
+      "قیمت‌ها",
+      `${savedBlock}${currentBlock}
+<form method="post" action="/manager/prices">
+<input type="hidden" name="form_id" value="${randomUUID()}">
+<input type="hidden" name="csrf_token" value="${escapeHtml(session.csrfToken)}">
+${fieldMarkup}
+<button type="submit">انتشار قیمت‌ها</button>
+</form>
+<section>
+<h2>تاریخچهٔ قیمت‌ها</h2>
+${historyMarkup}
+</section>`,
+      200,
+      { logout: false },
+    );
+  }
+
+  async function publishPricesRoute(
+    session: { csrfToken: string },
+    request: InjectRequest,
+  ): Promise<InjectResponse> {
+    if (!pricing) {
+      return render(404, "یافت نشد", "<p>صفحهٔ درخواستی یافت نشد.</p>");
+    }
+    const params = parseForm(request.payload);
+    const csrfValues = params.getAll("csrf_token");
+    if (
+      csrfValues.length !== 1 ||
+      !verifyCsrfToken(session.csrfToken, csrfValues[0])
+    ) {
+      return render(
+        400,
+        "درخواست نامعتبر است",
+        '<p class="error" role="alert" data-error-code="INVALID_CSRF">توکن امنیتی درخواست نامعتبر است. لطفاً صفحه را دوباره بارگذاری کنید.</p>',
+      );
+    }
+
+    const generalErrors: string[] = [];
+    const fieldErrors: Partial<Record<PriceAmountField, string>> = {};
+    const allowedFields = new Set<string>([
+      "form_id",
+      "csrf_token",
+      ...PRICE_AMOUNT_FIELDS,
+    ]);
+    const extras = new Set(
+      [...params.keys()].filter((key) => !allowedFields.has(key)),
+    );
+    if (extras.size > 0) {
+      generalErrors.push("فیلد ناشناخته‌ای در فرم ارسال شده است.");
+    }
+
+    const formIds = params.getAll("form_id");
+    let formId: string | null = null;
+    if (formIds.length !== 1) {
+      generalErrors.push("شناسهٔ فرم باید دقیقاً یک بار ارسال شود.");
+    } else if (!PRICE_FORM_ID_PATTERN.test(formIds[0])) {
+      generalErrors.push("شناسهٔ فرم نامعتبر است.");
+    } else {
+      formId = formIds[0];
+    }
+
+    const parsedAmounts: Partial<Record<PriceAmountField, number>> = {};
+    for (const field of PRICE_AMOUNT_FIELDS) {
+      const values = params.getAll(field);
+      if (values.length !== 1) {
+        fieldErrors[field] = `${PRICE_FIELD_LABELS[field]} باید دقیقاً یک بار وارد شود.`;
+        continue;
+      }
+      const value = normalizeStarAmount(values[0]);
+      if (value === null) {
+        fieldErrors[field] =
+          "مقدار واردشده باید فقط شامل رقم‌های فارسی یا انگلیسی باشد.";
+        continue;
+      }
+      parsedAmounts[field] = value;
+    }
+
+    let prices: PriceList | null = null;
+    const allParsed = PRICE_AMOUNT_FIELDS.every(
+      (field) => parsedAmounts[field] !== undefined,
+    );
+    if (allParsed) {
+      prices = {
+        professionalBase: parsedAmounts.professional_base as number,
+        clinicalBase: parsedAmounts.clinical_base as number,
+        rushSurcharge: parsedAmounts.rush_surcharge as number,
+        revisionFee: parsedAmounts.revision_fee as number,
+      };
+      const calculationErrors = pricing.priceErrors(prices);
+      for (const [modelKey, message] of Object.entries(calculationErrors)) {
+        if (!message) continue;
+        const field = PRICE_LIST_TO_FORM[modelKey as keyof PriceList];
+        if (field && !fieldErrors[field]) fieldErrors[field] = message;
+      }
+    }
+
+    if (
+      generalErrors.length > 0 ||
+      Object.values(fieldErrors).some((message) => Boolean(message))
+    ) {
+      return priceValidationErrorPage(generalErrors, fieldErrors);
+    }
+
+    try {
+      const published = await pricing.publish(
+        { chatId: config.telegramManagerChatId },
+        formId as string,
+        prices as PriceList,
+      );
+      return redirect(`/manager/prices?saved=${published.version}`);
+    } catch (error) {
+      const code = (error as { code?: string })?.code;
+      const message =
+        error instanceof Error ? error.message : "انتشار قیمت‌ها ناموفق بود.";
+      if (code === "PRICING_UNAVAILABLE") {
+        return render(
+          409,
+          "قیمت‌ها در دسترس نیستند",
+          `<p class="error" role="alert" data-error-code="${escapeHtml(code)}">${escapeHtml(message)}</p>`,
+        );
+      }
+      if (
+        code === "PRICE_FORM_CONFLICT" ||
+        code === "INVALID_PRICE_LIST" ||
+        code === "INVALID_INPUT"
+      ) {
+        return render(
+          code === "PRICE_FORM_CONFLICT" ? 409 : 400,
+          "انتشار قیمت‌ها ناموفق بود",
+          `<p class="error" role="alert" data-error-code="${escapeHtml(code)}">${escapeHtml(message)}</p>`,
+        );
+      }
+      throw error;
+    }
+  }
+
   async function logout(
     rawSessionToken: string,
     session: { csrfToken: string },
@@ -1010,6 +1263,19 @@ ${confirmForm}
           : null;
         if (!session || !rawSessionToken) {
           return redirect("/manager/login");
+        }
+
+        if (method === "GET" && pathname === "/manager/prices") {
+          const rawSaved = url.searchParams.get("saved");
+          const savedVersion =
+            rawSaved !== null && /^[1-9]\d*$/.test(rawSaved)
+              ? Number(rawSaved)
+              : undefined;
+          return pricesEditorPage(session, savedVersion);
+        }
+
+        if (method === "POST" && pathname === "/manager/prices") {
+          return publishPricesRoute(session, request);
         }
 
         if (method === "GET" && pathname === "/manager/orders") {

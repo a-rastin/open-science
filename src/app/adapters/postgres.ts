@@ -268,8 +268,13 @@ function mapPriceVersion(row: any): PriceVersion {
   };
 }
 
-export function createPricingRepository(db: Queryable): PricingRepository {
-  return {
+export function createPricingRepository(
+  db: Queryable,
+  transaction?: <T>(
+    work: (repository: PricingRepository) => Promise<T>,
+  ) => Promise<T>,
+): PricingRepository {
+  const repository: PricingRepository = {
     async getCurrent() {
       const result = await db.query(
         `SELECT ${PRICE_VERSION_COLUMNS
@@ -287,7 +292,56 @@ export function createPricingRepository(db: Queryable): PricingRepository {
       );
       return result.rows[0] ? mapPriceVersion(result.rows[0]) : null;
     },
+    async lockCurrentForUpdate() {
+      const pointer = await db.query(
+        "SELECT version FROM price_current WHERE singleton = TRUE FOR UPDATE",
+      );
+      if (!pointer.rows[0]) return null;
+      const result = await db.query(
+        `SELECT ${PRICE_VERSION_COLUMNS} FROM price_versions WHERE version=$1`,
+        [pointer.rows[0].version],
+      );
+      return result.rows[0] ? mapPriceVersion(result.rows[0]) : null;
+    },
+    async findByFormId(formId) {
+      if (!looksLikeUuid(formId)) return null;
+      const result = await db.query(
+        `SELECT ${PRICE_VERSION_COLUMNS} FROM price_versions WHERE form_id=$1`,
+        [formId],
+      );
+      return result.rows[0] ? mapPriceVersion(result.rows[0]) : null;
+    },
+    async listVersions() {
+      const result = await db.query(
+        `SELECT ${PRICE_VERSION_COLUMNS} FROM price_versions ORDER BY version DESC`,
+      );
+      return result.rows.map(mapPriceVersion);
+    },
+    async commitPublication(version) {
+      await db.query(
+        `WITH inserted AS (
+          INSERT INTO price_versions (
+            version, professional_base, clinical_base, rush_surcharge, revision_fee,
+            published_at, manager_chat_id, form_id
+          ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+          RETURNING version
+        )
+        UPDATE price_current SET version = (SELECT version FROM inserted) WHERE singleton = TRUE`,
+        [
+          version.version,
+          version.professionalBase,
+          version.clinicalBase,
+          version.rushSurcharge,
+          version.revisionFee,
+          version.publishedAt,
+          version.managerChatId,
+          version.formId,
+        ],
+      );
+    },
   };
+  if (transaction) repository.transaction = transaction;
+  return repository;
 }
 
 function mapActiveSlotError(error: unknown): never {
@@ -1112,7 +1166,10 @@ export interface WiringDependencies {
   pool: Pool;
   clock: { now(): Date };
   idSource: { next(): string };
-  gateway: OperationsGateway & RefundGateway;
+  gateway: OperationsGateway &
+    RefundGateway & {
+      invoiceLimits?: { minStars: number; maxStars: number };
+    };
   deliverablesGateway: DeliverablesGateway;
   deliveryChatId: string;
   supportUsername?: string;
@@ -1124,6 +1181,7 @@ export interface WiringDependencies {
 export interface PostgresEnvironment {
   uow: PostgresUnitOfWork;
   buildScope(db: Queryable): OperationsScope;
+  createPricingModule(db: Queryable): ReturnType<typeof createPricing>;
   createOrdersModule(db: Queryable): ReturnType<typeof createOrders>;
   createPaymentsModule(db: Queryable): ReturnType<typeof createPayments>;
   createDeliverablesModule(db: Queryable): ReturnType<typeof createDeliverables>;
@@ -1141,9 +1199,13 @@ export function createPostgresEnvironment({
   const als = new AsyncLocalStorage<PoolClient>();
 
   function createPricingFor(db: Queryable) {
+    const repository = createPricingRepository(db, (work) =>
+      transaction((client) => work(createPricingRepository(client))),
+    );
     return createPricing({
-      repository: createPricingRepository(db),
+      repository,
       clock,
+      invoiceLimits: gateway.invoiceLimits,
     });
   }
 
@@ -1253,6 +1315,9 @@ export function createPostgresEnvironment({
   return {
     uow,
     buildScope,
+    createPricingModule(db) {
+      return createPricingFor(db);
+    },
     createOrdersModule,
     createPaymentsModule,
     createDeliverablesModule,
