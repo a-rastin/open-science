@@ -104,10 +104,10 @@ For a `revision_fee` invoice, pre-checkout still requires the querying amount to
 **Type:** decision
 **Status:** active
 **Evidence:** inferred
-**Source:** dev/specs/spec-05.md user stories 19, 28 and Implementation Decisions ("Revision Fee pre-checkout and settlement", "Submission and fee invoice"); dev/tickets/spec-05/ticket-03.md; `src/app/operations/index.ts` (`handlePreCheckout`, `REVISION_FEE_STALE_MESSAGE`, `REVISION_FEE_NOT_REQUIRED_MESSAGE`, `REVISION_FEE_ALREADY_PAID_MESSAGE`); tests/tdd/spec-05-ticket-03-test-01.ts, tests/tdd/spec-05-ticket-03-test-03.ts, tests/tdd/spec-05-ticket-03-test-04.ts; commits 58913af and 70fac27
+**Source:** dev/specs/spec-05.md user stories 19, 28 and Implementation Decisions ("Revision Fee pre-checkout and settlement", "Submission and fee invoice"); dev/specs/spec-08.md Implementation Decisions ("Invoicing and recovery"); dev/tickets/spec-05/ticket-03.md, dev/tickets/spec-08/ticket-08.md; `src/app/operations/index.ts` (`handlePreCheckout`, `REVISION_FEE_STALE_MESSAGE`, `REVISION_FEE_NOT_REQUIRED_MESSAGE`, `REVISION_FEE_ALREADY_PAID_MESSAGE`); tests/tdd/spec-05-ticket-03-test-01.ts, tests/tdd/spec-05-ticket-03-test-03.ts, tests/tdd/spec-05-ticket-03-test-04.ts, tests/tdd/spec-08-ticket-08-test-01.ts; commits 58913af, 70fac27, and edec3d5
 **Revisit when:** a fee-required request can pay outside the Submitted state, a Revision Fee Payment can cover multiple requests, or Order state stops being implied by request state
 
-After the shared invoice, owner, currency, and amount checks, a `revision_fee` pre-checkout resolves the invoice's Revision Request and succeeds only when the request exists on the invoice's Order, has status `submitted`, has `feeRequired` true, and has no applied unrefunded `revision_fee` Payment for that `revisionRequestId`. It returns before the generic Order-state `payable` check used for Deposit and Final Payment. A missing request, or a composition without Revisions support, is rejected as not found; a non-Submitted request is rejected as stale, including Confirmed, Fulfilled, and Withdrawn; `feeRequired: false` gets the free-revision rejection.
+After the shared invoice, owner, currency, and amount checks, a `revision_fee` pre-checkout resolves the invoice's Revision Request and succeeds only when the request exists on the invoice's Order, has status `submitted`, has `feeRequired` true, and has no applied unrefunded `revision_fee` Payment for that `revisionRequestId`. Since spec-08 ticket-08 it also requires the Order itself to be `delivered`, rejecting a non-Delivered Order with the stale message. It returns before the generic Order-state `payable` check used for Deposit and Final Payment. A missing request, or a composition without Revisions support, is rejected as not found; a non-Submitted request is rejected as stale, including Confirmed, Fulfilled, and Withdrawn; `feeRequired: false` gets the free-revision rejection.
 
 **Reason:** the fee belongs to one Revision Request, and only the Submitted request still accepts payment. Editing preserves the request and its invoice, while confirmation, fulfilment, or withdrawal ends its payability even though the Order may still exist in another state; a later request on the same Order owns its own fee. Scoping the applied lookup by `revisionRequestId` prevents an earlier paid fee from blocking a new request, and `findApplied` ignoring refunded payments lets a refunded fee be paid again instead of locking the request out permanently.
 
@@ -117,10 +117,12 @@ After the shared invoice, owner, currency, and amount checks, a `revision_fee` p
 
 **Id:** 463c9f1c-2a35-4b70-b296-092df4b53f5f
 **Type:** decision
-**Status:** active
+**Status:** superseded
 **Evidence:** inferred
 **Source:** dev/specs/spec-05.md user stories 30–32 and Implementation Decisions ("Revision Fee pre-checkout and settlement"); dev/specs/spec-08.md Implementation Decisions ("Revision Fee assessment", "Invoicing and recovery"); dev/tickets/spec-05/ticket-04.md, dev/tickets/spec-08/ticket-07.md; `src/app/operations/index.ts` (`handleSuccessfulPayment`, `REVISION_FEE_RECORDED_MESSAGE`); `src/modules/payments/index.ts` (`recordSuccessfulPayment`, `findApplied`); tests/tdd/spec-05-ticket-04-test-01.ts, tests/tdd/spec-05-ticket-04-test-03.ts, tests/tdd/spec-05-ticket-04-test-04.ts, tests/tdd/spec-08-ticket-07-test-04.ts; commits a5549b9, 6261930, and cad0972
 **Revisit when:** a Revision Fee Payment can be recorded without an existing Revision Request, or request-scoped eligibility and frozen-fee checks move into Payments
+
+Superseded by "Revision Fee settlement records the charge against the known invoice Order and keeps foreign requests unattached" below.
 
 For a `revision_fee` invoice, `handleSuccessfulPayment` resolves the invoice's Revision Request before calling `recordSuccessfulPayment`. If Revisions support is absent, `invoice.revisionRequestId` is null, the request does not exist, or `revision.orderId` differs from the invoice's Order, it logs a `payment_anomaly` and returns without recording a Payment or replying. Once the request resolves, it records the Payment with observed amount and request reference, then requires currency `XTR`, observed amount equal to both the stored invoice amount and the request's positive integer `feeStars`, request status `submitted` with `feeRequired` true, and no applied unrefunded `revision_fee` Payment for that `revisionRequestId`. Each failed check leaves the newly recorded Payment unattached, logs an anomaly, and changes no request, Order, or job state.
 
@@ -414,4 +416,39 @@ the applied Payment amount keeps an unrelated or mismatched payment from satisfy
 pre-checkout, or trust the stored invoice amount or any applied request-scoped Payment. Each would
 either reprice a frozen obligation, authorize a mismatched charge, or let a wrong-amount Payment
 pass the paid gate.
+
+## Revision Fee settlement records the charge against the known invoice Order and keeps foreign requests unattached
+
+**Id:** 163a4a2e-56f8-4286-8f8c-82889404f89e
+**Type:** decision
+**Status:** active
+**Evidence:** inferred
+**Source:** dev/specs/spec-05.md user stories 30–32 and Implementation Decisions ("Revision Fee pre-checkout and settlement"); dev/specs/spec-08.md Implementation Decisions ("Revision Fee assessment", "Invoicing and recovery"); dev/tickets/spec-05/ticket-04.md, dev/tickets/spec-08/ticket-08.md; `src/app/operations/index.ts` (`handleSuccessfulPayment`, `orderCustomerMatches`); tests/tdd/spec-08-ticket-08-test-01.ts; commits a5549b9, 6261930, 6e49973, and edec3d5
+**Revisit when:** a known Revision Fee invoice can always identify a single valid Revision Request and Order, or a foreign-request charge can be attached without crossing Order ownership
+
+For a `revision_fee` invoice, `handleSuccessfulPayment` resolves the request first only to confirm
+it exists; a missing request, absent Revisions support, or null `revisionRequestId` is logged and
+ignored without a Payment as an unknown target. Otherwise it records the Payment immediately
+against the invoice's own `orderId` and `revisionRequestId`, even when that request belongs to
+another Order, then re-checks currency, observed/invoiced/frozen Revision Fee equality, Order
+existence and user/chat Customer ownership, `revision.orderId === order.id`, `order.state ===
+"delivered"`, `revision.status === "submitted"`, `revision.feeRequired`, and no applied
+unrefunded request-scoped Payment. Any failed check logs an anomaly and returns leaving the
+recorded Payment unapplied; only a fully matching charge marks it applied and sends the
+settlement reply.
+
+**Reason:** once a successful payment arrives for a known invoice, Stars have already moved and
+the invoice names an Order that can own the refund record; dropping a charge for a foreign or
+mismatched request would erase that record. Attaching it to the request's actual Order instead
+would inject money into an Order the invoice does not cover, so the record stays under the
+invoice Order and unattached while the mismatched request never satisfies another Order's
+obligation. Checking Order Delivered alongside Submitted repeats the Order lifecycle requirement
+at both pre-checkout and settlement, and resolving only request existence first preserves the
+unknown-target rule without fabricating a Payment.
+
+**Rejected alternative:** keep the former behavior of rejecting a foreign request before recording
+anything, record the Payment under `revision.orderId`, or apply the charge to the request that was
+found. Rejected because the first loses the audit record of a real transfer, the second records
+against an unrelated Order's obligation, and the third would let an invoice for one Order pay
+another Order's Revision Fee.
 

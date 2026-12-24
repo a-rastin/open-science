@@ -66,8 +66,10 @@ allows only one invoice for that target.
 
 Answering `pre_checkout_query` only checks that the payload resolves to an invoice, the querying
 Telegram user and querying chat both map to the invoice Order's Customer, currency is `XTR`,
-amount equals the invoice's stored amount, the Order still accepts the invoice's purpose — a
-Deposit only in a complete Draft and a Final Payment only in Awaiting Final Payment — and no
+amount equals the invoice's stored amount and the frozen obligation (see "Pre-checkout and
+settlement compare observed, invoiced, and frozen amounts" below), the Order still accepts the
+invoice's purpose — a Deposit only in a complete Draft and a Final Payment only in Awaiting Final
+Payment — and no
 applied unrefunded Payment exists for that Order and purpose. An already applied unrefunded
 payment is rejected with the glossary term for the purpose — `تسویه` for a Final Payment and
 `پیش‌پرداخت` for a Deposit. It answers ok or a Persian rejection and changes no Order, Payment, or
@@ -206,15 +208,18 @@ would collapse distinct charges or miss duplicates among extras.
 **Type:** decision
 **Status:** active
 **Evidence:** inferred
-**Source:** dev/specs/spec-02.md user stories 27–28 and Implementation Decisions ("Payment observation and settlement"); dev/specs/spec-04.md user stories 35–36 and Implementation Decisions ("Final Payment settlement and release"); dev/system-design.md DS12; `src/app/operations/index.ts` (`handleSuccessfulPayment`); tests/tdd/spec-02-ticket-03-test-03.ts, tests/tdd/spec-04-ticket-04-test-04.ts
+**Source:** dev/specs/spec-02.md user stories 27–28 and Implementation Decisions ("Payment observation and settlement"); dev/specs/spec-04.md user stories 35–36 and Implementation Decisions ("Final Payment settlement and release"); dev/specs/spec-08.md Implementation Decisions ("Invoicing and recovery"); dev/tickets/spec-08/ticket-08.md; dev/system-design.md DS12; `src/app/operations/index.ts` (`handleSuccessfulPayment`); tests/tdd/spec-02-ticket-03-test-03.ts, tests/tdd/spec-04-ticket-04-test-04.ts, tests/tdd/spec-08-ticket-08-test-01.ts; commits 6e49973 and edec3d5
 **Revisit when:** version 1 gains automatic refunds or a reconciliation queue for anomalous payments
 
 When a successful payment resolves to an invoice but currency or amount does not match, the Order no
 longer accepts that invoice purpose — not a complete Draft for a Deposit, not Awaiting Final
 Payment for a Final Payment — or an applied unrefunded Payment already exists for that Order and
 purpose, the operation still records the Payment for that Order and purpose with `appliedAt = null`,
-logs an anomaly, and leaves the Order and other state unchanged. A payload that matches no invoice
-is logged and ignored because there is no Order or purpose to record it against.
+logs an anomaly, and leaves the Order and other state unchanged. Since spec-08 ticket-08, mismatched
+frozen obligation amounts, a payer or chat that does not belong to the Order's Customer, and a
+Revision Fee invoice whose Revision Request belongs to another Order are also recorded unattached
+this way. A payload that matches no invoice is logged and ignored because there is no Order or
+purpose to record it against.
 
 **Reason:** by the time `successful_payment` arrives, Stars have already moved and cannot be
 declined. Dropping a mismatched or late charge would erase the only record that the Customer paid
@@ -605,3 +610,63 @@ version would make an existing obligation unpayable. Scheduling the notice witho
 eligibility recheck, or creating a fresh invoice on each retry, was also rejected: the former
 could deliver an obsolete payment action after cancellation or settlement, and the latter would
 produce multiple live links for one Final Payment.
+
+## Pre-checkout and settlement compare observed, invoiced, and frozen amounts
+
+**Id:** 31eed106-8357-43b1-a88e-31befbbdc6d7
+**Type:** decision
+**Status:** active
+**Evidence:** inferred
+**Source:** dev/specs/spec-08.md Implementation Decisions ("Invoicing and recovery"); dev/tickets/spec-08/ticket-08.md; `src/app/operations/index.ts` (`handlePreCheckout`, `handleSuccessfulPayment`); tests/tdd/spec-08-ticket-08-test-01.ts; commits 6e49973 and edec3d5
+**Revisit when:** a frozen Deposit, Final Payment, or Revision Fee can change after assessment, or obligations can be stored somewhere other than Orders and Revisions
+
+Pre-checkout and settlement for Deposit use `order.depositStars`, for Final Payment use
+`order.finalPaymentStars`, and for Revision Fee use `revision.feeStars`. In every case the
+frozen amount must be present (non-null, positive integer for the fee) and both the stored
+`invoice.amountStars` and the observed `update.totalAmount` must equal it; a mismatch rejects
+pre-checkout with the Persian amount message and leaves settlement's recorded Payment
+unattached. Obligations are loaded through Orders or Revisions, never through Pricing or the
+price pointer. Pre-checkout for a Revision Fee also requires the Order still `delivered`
+alongside the Submitted request, and settlement repeats that Order lifecycle check.
+
+**Reason:** the frozen Order half or Revision Fee is the amount the Customer agreed to and the
+only figure that stays valid after a price publication, restart, or pointer removal; the invoice
+row alone can lag or be corrupt, so a stale or altered invoice could otherwise charge or settle
+an amount that differs from the frozen obligation. Pre-checkout is the gate before Stars move
+and settlement is authoritative after they move, so both must repeat the comparison rather than
+trusting an earlier approval or a single stored row. Reading through Orders and Revisions keeps
+existing obligations valid during the pricing outage when the pointer is gone.
+
+**Rejected alternative:** compare the observed amount only with `invoice.amountStars` as Deposit
+and Final Payment did before ticket-08, or read the current Pricing amount at either gate. The
+first lets a corrupt or stale invoice authorize an amount different from the frozen obligation;
+the second would reprice agreed work and fail during a pricing outage.
+
+## Settlement re-checks user and chat Customer ownership before applying
+
+**Id:** 2464a8ee-2394-4543-a881-5539fd636af6
+**Type:** decision
+**Status:** active
+**Evidence:** inferred
+**Source:** dev/specs/spec-08.md Implementation Decisions ("Invoicing and recovery"); dev/tickets/spec-08/ticket-08.md; `src/app/operations/index.ts` (`orderCustomerMatches`, `handlePreCheckout`, `handleSuccessfulPayment`); tests/tdd/spec-08-ticket-08-test-01.ts; commits 6e49973 and edec3d5
+**Revisit when:** Telegram guarantees a successful payment's payer and chat belong to the invoice's intended Customer, or the Customer ownership model changes
+
+`orderCustomerMatches` requires the Order to exist, `customers.resolveByTelegramUser(update.userId)`
+and `customers.requireByChat(update.chatId)` both to resolve, and both resolved phones to equal
+`order.customerPhone`; a `CUSTOMER_UNVERIFIED` throw from `requireByChat` means no match rather
+than an error. Pre-checkout applies this check before amount and lifecycle validation, and
+`handleSuccessfulPayment` applies it again for Deposit, Final Payment, and Revision Fee after
+recording the observed charge; a foreign user or foreign chat logs `order_not_payable`, leaves
+the Payment unattached, and changes no Order, Revision, or job state.
+
+**Reason:** pre-checkout ok is not proof of who pays; Telegram can deliver a successful payment
+for a shared invoice, from another user or chat, or after a pre-checkout rejection, so settlement
+must enforce the same two-binding ownership definition itself. Checking both the Telegram user and
+the querying chat preserves the spec's rule that a user bound to the Customer querying from a chat
+bound to someone else is not the owner; recording the charge before the check still preserves the
+audit record of Stars that already moved and makes it visible to the Manager for refund.
+
+**Rejected alternative:** rely on the pre-checkout ownership approval, or check only
+`telegramUserId` on settlement. Rejected because settlement may follow no approval or an old one
+and the spec treats the chat binding as part of ownership; dropping a foreign charge instead of
+recording it unattached was rejected because it erases the record of money received.
