@@ -277,7 +277,7 @@ function parseCookies(header: string | undefined): Record<string, string> {
 }
 
 function parseForm(payload: string | Uint8Array | undefined): URLSearchParams {
-  return new URLSearchParams(typeof payload === "string" ? payload : "");
+  return new URLSearchParams(typeof payload === "string" ? payload : new TextDecoder().decode(payload));
 }
 
 function payloadBuffer(payload: string | Uint8Array | undefined): Buffer {

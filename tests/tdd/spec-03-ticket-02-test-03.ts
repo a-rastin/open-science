@@ -51,7 +51,7 @@ describe("spec-03-ticket-02 manager login verification", () => {
     const response = await world.app.inject({
       method: "POST",
       url: "/manager/login/verify",
-      payload: new URLSearchParams({ token: CHALLENGE_TOKEN }).toString(),
+      payload: Buffer.from(new URLSearchParams({ token: CHALLENGE_TOKEN }).toString()),
       remoteAddress: DEFAULT_IP,
     });
 
