@@ -65,7 +65,7 @@ name: index
 
 ## N
 
-- [notifications.md](notifications.md) — immediate attempt plus durable message job, optional phone-to-chat lookup for ready notices, and the open question of a pending job after immediate success
+- [notifications.md](notifications.md) — immediate attempt plus durable message job (including Deposit recovery), optional phone-to-chat lookup for ready notices, and the open question of a pending job after immediate success
 
 ## O
 
@@ -74,7 +74,7 @@ name: index
 
 ## P
 
-- [payments.md](payments.md) — link-before-record invoices, one invoice reused per Order and purpose, purpose-aware validation-only pre-checkout with chat-bound ownership, atomic idempotent settlement with versioned Deliverable release, unattached anomalies, cancellation leaving Payments untouched, update-path applied-unrefunded uniqueness, a narrow zero-Star Revision Fee fake allowance, Revision Fee state labels derived from all Payments, direct Payments refunds independent of lifecycle state, and process-local per-Payment refund serialization
+- [payments.md](payments.md) — link-before-record invoices, one invoice reused per Order and purpose, purpose-aware validation-only pre-checkout with chat-bound ownership, atomic idempotent settlement with versioned Deliverable release, unattached anomalies, cancellation leaving Payments untouched, update-path applied-unrefunded uniqueness, a narrow zero-Star Revision Fee fake allowance, Revision Fee state labels derived from all Payments, direct Payments refunds independent of lifecycle state, process-local per-Payment refund serialization, durable Deposit recovery with send-time eligibility checks on payment-message jobs, optional atomic invoice insert and lock repository methods, and a retained synchronous requestDepositPayment compatibility path
 
 ## Q
 
@@ -84,7 +84,7 @@ name: index
 
 ## S
 
-- [scheduling.md](scheduling.md) — UTC-day cleanup anchoring and next-occurrence chaining before cleanup, the unused optional logger seam (open), and a claimNextDueJob workaround that inspects a fake store's private jobs method (open)
+- [scheduling.md](scheduling.md) — UTC-day cleanup anchoring and next-occurrence chaining before cleanup, the unused optional logger seam (open), a claimNextDueJob workaround that inspects a fake store's private jobs method (open), and rescheduling a failed job reviving it under the same dedupe key (with an open fake-store done-job discrepancy)
 
 ## T
 

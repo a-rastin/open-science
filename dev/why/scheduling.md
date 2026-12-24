@@ -127,3 +127,41 @@ jobs.
 constraint motivated the workaround is not recorded. It also sits uneasily with
 dev/system-design.md §8.2, which places due-job selection in the database store, not in the
 scheduler module.
+
+## Rescheduling a failed job revives it under the same dedupe key
+
+**Id:** cbdeefba-0093-476e-b64c-900e63ecec51
+**Type:** decision
+**Status:** open
+**Evidence:** inferred
+**Source:** dev/specs/spec-08.md Implementation Decisions ("Invoicing and recovery"); dev/tickets/spec-08/ticket-04.md; `src/app/adapters/postgres.ts` (`scheduleJob`); tests/tdd/spec-08-ticket-04-harness.ts (`FakeInvoiceScheduler.schedule`); tests/tdd/spec-08-ticket-04-test-05.ts, tests/tdd/spec-08-ticket-04-test-06.ts; commit 3ff40cf
+**Revisit when:** job retry or dedupe-key semantics change, or another caller needs to reschedule a completed job
+
+`scheduleJob` inserts a job with `ON CONFLICT (dedupe_key) DO UPDATE ... WHERE jobs.status = 'failed'`.
+A pending or running job with the same key is left untouched, a done job is left untouched, and an
+exhausted failed job is reset to `pending` with `attempts = 0`, the new payload, `run_at`,
+`max_attempts`, cleared `last_error`/`completed_at`/`locked_until`, and a fresh `updated_at`
+while keeping its id and dedupe key. The ticket-04 `FakeInvoiceScheduler.schedule` returns
+unchanged for pending or running duplicates but replaces any other existing status in place with
+a fresh attempt counter — so unlike PostgreSQL it also revives a done job.
+
+**Reason:** ticket-04 requires coalescing pending `invoice.ensure` work with an explicit retry
+after eight failed attempts under the stable key `invoice:<purpose>:<targetId>:ensure`. With
+insert-only dedupe (`DO NOTHING`), the failed row would keep the key occupied forever and an
+explicit retry would silently schedule nothing; updating every conflict would reset a pending or
+running job's attempts and backoff, or re-run a completed job, whenever a repeated trigger
+arrives. Reviving only failed rows keeps repeated pending requests idempotent, preserves the
+stable key without accumulating rows, and lets a user action start a fresh retry budget; leaving
+done rows untouched means a deliberate resend must use a fresh message key instead of rescheduling
+a completed job.
+
+**Rejected alternative:** keep `ON CONFLICT (dedupe_key) DO NOTHING`, delete the failed row
+before scheduling again, or update every conflicting row. `DO NOTHING` blocks explicit retry
+after exhaustion; delete-then-insert loses the job id/history and adds a race between callers;
+unconditional update can reset an in-flight job's attempts or replay a completed job's side
+effect.
+
+**Open discrepancy:** the ticket-04 fake revives done jobs while the PostgreSQL adapter updates
+only failed rows; no test covers rescheduling a done job, so which behavior is intended is
+unresolved.
+

@@ -68,15 +68,17 @@ though readiness commits.
 **Type:** constraint
 **Status:** open
 **Evidence:** inferred
-**Source:** `src/app/operations/index.ts` (`attemptMessage`, `uploadDeliverable`, `resendFinalPayment`, `handleJob`, `OperationsScope.scheduler`); tests/tdd/spec-04-ticket-02-test-03.ts; dev/system-design.md JobScheduler interface
+**Source:** `src/app/operations/index.ts` (`attemptMessage`, `attemptInvoiceEnsure`, `uploadDeliverable`, `resendFinalPayment`, `handleJob`, `OperationsScope.scheduler`); tests/tdd/spec-04-ticket-02-test-03.ts, tests/tdd/spec-08-ticket-04-test-02.ts; dev/system-design.md JobScheduler interface; commit 3ff40cf
 **Revisit when:** the scheduler seam exposes completion or cancellation for a job, or immediate delivery is routed through the scheduler runner instead of a direct Gateway call
 
 `attemptMessage` sends through the Gateway directly, and the scheduler seam in
 `OperationsScope` exposes only `schedule`. A successful immediate send therefore leaves the
 scheduled `order:<orderId>:ready` or `invoice:<invoiceId>:send` job pending; if the scheduler
-later runs that job, `handleJob` sends the same payload a second time. The ticket tests cover
-immediate success without running due jobs and retry after immediate failure.
+later runs that job, `handleJob` sends the same payload a second time. The ticket-04 Deposit
+recovery path repeats the pattern: `attemptInvoiceEnsure` enqueues the payment message and also
+sends it directly, leaving that message job pending too. The ticket tests cover immediate success
+without running due jobs and retry after immediate failure.
 
 **Open question:** whether at-least-once duplicate delivery of the ready notice, Final Payment,
-and Revision Fee payment messages is acceptable, or a successful immediate attempt must complete
-the durable job so a later scheduler run is a no-op.
+Revision Fee, and Deposit payment messages is acceptable, or a successful immediate attempt must
+complete the durable job so a later scheduler run is a no-op.

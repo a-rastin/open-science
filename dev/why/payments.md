@@ -409,3 +409,111 @@ repository conditional update such as `updateIfUnrefunded`. Rejected because the
 unrelated work while awaiting Telegram and would not protect direct Payments callers, and a
 conditional update only guards the write after Telegram has already been called, so two racing
 callers could still trigger two irreversible refunds before one write lost.
+
+## Invoice conditional insert and lock reads are optional repository capabilities
+
+**Id:** 1f7fddd7-fcb8-49b3-a2e3-5531f1437dc1
+**Type:** workaround
+**Status:** active
+**Evidence:** inferred
+**Source:** dev/specs/spec-08.md Implementation Decisions ("Invoicing and recovery"); dev/tickets/spec-08/ticket-04.md; `src/modules/payments/index.ts` (`PaymentsRepository.insertInvoiceOrGetExisting`, `findInvoiceForTargetForUpdate`, `createInvoiceIfAbsent`, `getInvoiceForTargetForUpdate`); `src/app/adapters/postgres.ts` (`insertInvoiceOrGetExisting`, `findInvoiceForTargetForUpdate`); tests/tdd/spec-08-ticket-04-harness.ts (`FakePaymentsRepository`); tests/tdd/spec-08-ticket-04-test-03.ts; commit 3ff40cf
+**Revisit when:** every PaymentsRepository implementation provides atomic insert and locking reads, or earlier ticket fakes are migrated to them
+
+`PaymentsRepository` adds optional `insertInvoiceOrGetExisting(invoice)` and
+`findInvoiceForTargetForUpdate(target)`. When present, `Payments.createInvoiceIfAbsent` returns
+the repository's `{ inserted, invoice }` and `getInvoiceForTargetForUpdate` uses the locking
+read. When absent, `createInvoiceIfAbsent` does `getInvoiceForTarget` then `insertInvoice` and
+reports `inserted: true`, and `getInvoiceForTargetForUpdate` falls back to the plain read. The
+PostgreSQL adapter implements the former with `INSERT ... ON CONFLICT DO NOTHING RETURNING`, then
+reads the target winner (falling back to a payload lookup if that also misses), plus
+`SELECT ... FOR UPDATE`; the ticket-04 fake emulates insert-then-read around a uniqueness error.
+Earlier Payments fakes implement neither optional method.
+
+**Reason:** the recovery flow needs one winning invoice per target and a locked recheck before
+enqueueing the winning payment message, but existing spec-02 through spec-06 Payments fakes
+implement only `insertInvoice` and `getInvoiceForTarget` and are reused by earlier suites.
+Making the new repository operations optional lets Payments expose the atomic path without editing
+those earlier seams, while the PostgreSQL adapter carries the real concurrency semantics. The
+trade-off is that an adapter omitting the optional methods gets only lookup-then-insert: a race
+can make `insertInvoice` throw a uniqueness error instead of returning the winner, and the
+pre-check takes no row lock.
+
+**Rejected alternative:** make both methods required and update every earlier Payments fake, or
+leave the interface unchanged and accept get-then-insert everywhere. Making them required edits
+earlier ticket tests for a later ticket; relying only on get-then-insert cannot meet the
+specification's atomic winner selection and locked recheck. The payload-row fallback in the
+PostgreSQL conflict read is defensive; no spec or test records a scenario where target lookup
+misses while a payload-conflict winner exists.
+
+
+## Deposit recovery rechecks eligibility on stored payment-message jobs and suppresses obsolete sends
+
+**Id:** 6cd6ffd6-ce76-4f92-9d03-0ae01e552be7
+**Type:** decision
+**Status:** active
+**Evidence:** inferred
+**Source:** dev/specs/spec-08.md Implementation Decisions ("Invoicing and recovery"); dev/tickets/spec-08/ticket-04.md; `src/app/operations/index.ts` (`DepositInvoiceEnsurePayload`, `buildDepositInvoiceEnsurePayload`, `runInvoiceEnsure`, `attemptInvoiceEnsure`, `handleJob`, `depositInvoiceTargetEligible`); tests/tdd/spec-08-ticket-04-test-02.ts, tests/tdd/spec-08-ticket-04-test-04.ts; commit 3ff40cf
+**Revisit when:** another payment purpose uses invoice.ensure, the scheduler can cancel or inspect enqueued jobs, or message eligibility needs more than order state and an applied Payment
+
+`invoice.ensure` carries `orderId`, `purpose`, `invoiceId`, `chatId`, and `messageKey`. Its
+payload's invoice UUID is used for `os:invoice:<invoiceId>` on every attempt, and
+`runInvoiceEnsure` re-reads eligibility (a complete Draft with no applied Deposit Payment) and
+the frozen `depositStars` through Orders before and after the gateway call. A winning or existing
+invoice produces a `telegram.send_message` job whose payload is the outgoing message plus
+`invoiceCheck: { orderId, invoiceId, purpose }`; the message is scheduled at
+`max(clock.now(), parent.runAt) + 1 ms` when created from the job path. When `handleJob` later
+dispatches a `telegram.send_message` job with `invoiceCheck`, it repeats the Deposit eligibility
+check, strips `invoiceCheck` before calling the Gateway, and treats an ineligible target as a
+completed suppression rather than an error. Only `purpose === "deposit"` currently consults
+`invoiceCheck`.
+
+**Reason:** cancellation or settlement can happen while the link request is in flight or while the
+payment message waits for retry, and ticket-04 forbids sending an obsolete link. Storing the check
+descriptor on the message payload lets the retryable job re-read current eligibility at send time
+without a new job kind, a stored foreign key from the message job, or scheduler cancellation
+support, which the scheduler seam does not offer. Returning normally for a suppressed message
+marks the now-useless job done instead of retrying eight times or leaving a failed job for a
+terminal target. The 1 ms offset and parent `runAt` floor keep a message enqueued by
+`invoice.ensure` out of the scheduler batch that just ran the parent: ticket-05 tests assert one
+executed job per due pass while the test Clock stays at NOW despite a future `now` argument, and
+no spec records whether the same separation is needed beyond that fake scheduler behavior. The
+duplicate-message consequence of also attempting the message immediately is recorded in
+`notifications.md`.
+
+**Rejected alternative:** enqueue the payment message without a send-time check (rejected because
+a queued message would still be delivered after cancellation or settlement), throw from
+`handleJob` when ineligible (rejected because a terminal cancellation or settlement would burn
+all retries and end as a failed job), or add scheduler cancellation/lookup (rejected because the
+scheduler seam has no such operation and the job remains valid until it runs). Checking only at
+`invoice.ensure` time was also rejected because cancellation or settlement can race the message
+send.
+
+
+## Exported requestDepositPayment keeps the synchronous Deposit path for earlier tests
+
+**Id:** 15a05a2e-bb2f-4543-ace5-5a93b0f4a9e3
+**Type:** workaround
+**Status:** active
+**Evidence:** inferred
+**Source:** dev/tickets/spec-08/ticket-04.md; `src/app/operations/index.ts` (`requestDepositPayment`, `chooseRush`, `resendDepositPayment`); tests/tdd/spec-02-ticket-02-test-02.ts, tests/tdd/spec-02-ticket-03-test-03.ts; commit 3ff40cf
+**Revisit when:** spec-02 tests stop calling Operations.requestDepositPayment, or all Deposit payment triggers move to durable invoice.ensure
+
+`Operations.requestDepositPayment` remains exported and still calls `ensureInvoice` synchronously
+inside one UnitOfWork and sends the payment message inline, while the bot flows `chooseRush` and
+`resendDepositPayment` now schedule `invoice.ensure` and attempt it after the transaction.
+Earlier spec-02 and spec-03 tests call `requestDepositPayment` directly and assert synchronous
+rejects (`ORDER_INCOMPLETE` and gateway link failures) with no scheduler jobs and immediate
+invoice persistence, so the old method was kept unchanged rather than routed through the durable
+flow.
+
+**Reason:** converting `requestDepositPayment` to durable work would change its error semantics
+(failures swallowed or logged by an immediate attempt, or deferred to a job) and require
+rewriting earlier tests' seams; keeping it as a compatibility export lets the bot user flows meet
+ticket-04 while earlier suites stay untouched. The trade-off is two Deposit payment paths in
+Operations, and any external caller of `requestDepositPayment` still gets neither durable retry
+nor send-time cancellation or settlement suppression.
+
+**Rejected alternative:** migrate `requestDepositPayment` to schedule `invoice.ensure` and
+update the spec-02/spec-03 tests to drive the durable path or job runner. Rejected because it
+edits earlier tickets' tests and callers for a later ticket's behavior change.
+
