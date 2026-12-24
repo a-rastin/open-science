@@ -20,13 +20,16 @@ describe("spec-08-ticket-04 durable Deposit invoice work", () => {
     });
     const world = createTicket04World({ orders: [order] });
     bindCustomer(world, order);
+    const offerId = uuid(9411);
     await world.conversations.save({
       chatId: CUSTOMER_CHAT,
       step: "rush",
       draftOrderId: order.id,
+      offerId,
+      offerVersion: 1,
     });
 
-    await sendCallback(world, "rush:no");
+    await sendCallback(world, `rush:${offerId}:no`);
 
     const frozen = await world.orders.get(order.id);
     expect(frozen).toMatchObject({
@@ -86,14 +89,17 @@ describe("spec-08-ticket-04 durable Deposit invoice work", () => {
     });
     const world = createTicket04World({ orders: [order] });
     bindCustomer(world, order);
+    const offerId = uuid(9412);
     await world.conversations.save({
       chatId: CUSTOMER_CHAT,
       step: "rush",
       draftOrderId: order.id,
+      offerId,
+      offerVersion: 1,
     });
     world.scheduler.failNextSchedule = true;
 
-    await expect(sendCallback(world, "rush:yes")).rejects.toBeInstanceOf(Error);
+    await expect(sendCallback(world, `rush:${offerId}:yes`)).rejects.toBeInstanceOf(Error);
 
     const after = await world.orders.get(order.id);
     expect(after).toEqual(order);

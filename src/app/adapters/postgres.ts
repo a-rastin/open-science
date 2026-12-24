@@ -303,6 +303,17 @@ export function createPricingRepository(
       );
       return result.rows[0] ? mapPriceVersion(result.rows[0]) : null;
     },
+    async lockCurrentForShare() {
+      const pointer = await db.query(
+        "SELECT version FROM price_current WHERE singleton = TRUE FOR SHARE",
+      );
+      if (!pointer.rows[0]) return null;
+      const result = await db.query(
+        `SELECT ${PRICE_VERSION_COLUMNS} FROM price_versions WHERE version=$1`,
+        [pointer.rows[0].version],
+      );
+      return result.rows[0] ? mapPriceVersion(result.rows[0]) : null;
+    },
     async findByFormId(formId) {
       if (!looksLikeUuid(formId)) return null;
       const result = await db.query(
@@ -410,6 +421,15 @@ export function createOrdersRepository(db: Queryable): OrdersRepository {
       if (!looksLikeUuid(orderId)) return null;
       const result = await db.query(
         `SELECT ${ORDER_COLUMNS} FROM orders WHERE id=$1`,
+        [orderId],
+      );
+      return result.rows[0] ? mapOrder(result.rows[0]) : null;
+    },
+
+    async lockById(orderId) {
+      if (!looksLikeUuid(orderId)) return null;
+      const result = await db.query(
+        `SELECT ${ORDER_COLUMNS} FROM orders WHERE id=$1 FOR UPDATE`,
         [orderId],
       );
       return result.rows[0] ? mapOrder(result.rows[0]) : null;
@@ -930,6 +950,7 @@ export function createCustomerRegistry(db: Queryable): CustomerRegistry {
 
 export interface ConversationStore {
   get(chatId: string): Promise<Conversation | null>;
+  lock?(chatId: string): Promise<Conversation | null>;
   save(conversation: {
     chatId: string;
     step: string | null;
@@ -945,23 +966,31 @@ export function createConversationStore(
   db: Queryable,
   clock: { now(): Date },
 ): ConversationStore {
+  function mapConversation(row: any): Conversation {
+    return {
+      step: row.step ?? null,
+      draftOrderId: row.draft_order_id ? String(row.draft_order_id) : null,
+      offerId: row.offer_id ? String(row.offer_id) : null,
+      offerVersion:
+        row.offer_version === null || row.offer_version === undefined
+          ? null
+          : integer(row.offer_version),
+    };
+  }
   return {
     async get(chatId) {
       const result = await db.query(
         "SELECT step, draft_order_id, offer_id, offer_version FROM bot_conversations WHERE chat_id=$1 LIMIT 1",
         [chatId],
       );
-      const row = result.rows[0];
-      if (!row) return null;
-      return {
-        step: row.step ?? null,
-        draftOrderId: row.draft_order_id ? String(row.draft_order_id) : null,
-        offerId: row.offer_id ? String(row.offer_id) : null,
-        offerVersion:
-          row.offer_version === null || row.offer_version === undefined
-            ? null
-            : integer(row.offer_version),
-      };
+      return result.rows[0] ? mapConversation(result.rows[0]) : null;
+    },
+    async lock(chatId) {
+      const result = await db.query(
+        "SELECT step, draft_order_id, offer_id, offer_version FROM bot_conversations WHERE chat_id=$1 FOR UPDATE",
+        [chatId],
+      );
+      return result.rows[0] ? mapConversation(result.rows[0]) : null;
     },
 
     async save({ chatId, step, draftOrderId, offerId = null, offerVersion = null }) {

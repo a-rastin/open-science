@@ -128,6 +128,8 @@ export function isOrderOverdue(order: Order, now: Date): boolean {
 export interface Orders {
   createDraft(customerPhone: string): Promise<Order>;
   updateDraft(orderId: string, patch: DraftPatch): Promise<Order>;
+  offerOptions(orderId: string): Promise<PriceOptions>;
+  choose(orderId: string, shownVersion: number, rush: boolean): Promise<PricingChoice<Order>>;
   updateTitle(orderId: string, title: string): Promise<Order>;
   recordDepositSettled(orderId: string): Promise<Order>;
   accept(orderId: string): Promise<Order>;
@@ -147,6 +149,7 @@ export interface OrdersRepository {
   insert(order: Order): Promise<void>;
   update(order: Order): Promise<void>;
   updateIfState?(order: Order, expectedState: OrderState): Promise<boolean>;
+  lockById?(orderId: string): Promise<Order | null>;
   getById(orderId: string): Promise<Order | null>;
   listAll(): Promise<Order[]>;
   listByCustomer(customerPhone: string): Promise<Order[]>;
@@ -168,6 +171,7 @@ export interface PricingRepository {
   getCurrent(): Promise<PriceVersion | null>;
   getVersion(version: number): Promise<PriceVersion | null>;
   lockCurrentForUpdate(): Promise<PriceVersion | null>;
+  lockCurrentForShare?(): Promise<PriceVersion | null>;
   findByFormId(formId: string): Promise<PriceVersion | null>;
   listVersions(): Promise<PriceVersion[]>;
   commitPublication(version: PriceVersion): Promise<void>;
@@ -177,6 +181,16 @@ export interface PricingRepository {
 export interface VersionedQuote extends Quote {
   version: number;
 }
+
+export interface PriceOptions {
+  version: number;
+  standard: number;
+  rushTotal: number;
+}
+
+export type PricingChoice<T> =
+  | { kind: "bound"; value: T }
+  | { kind: "changed"; options: PriceOptions };
 
 export interface PriceList {
   professionalBase: number;
@@ -204,6 +218,12 @@ export interface Pricing {
     degree: Degree;
     rush: boolean;
   }): VersionedQuote | Promise<VersionedQuote>;
+  options(degree: Degree): Promise<PriceOptions>;
+  bind(
+    degree: Degree,
+    shownVersion: number,
+    rush: boolean,
+  ): Promise<PricingChoice<VersionedQuote>>;
   getCurrent(): Promise<PriceVersion | null>;
   getVersion(version: number): Promise<PriceVersion | null>;
   editor(): Promise<PricingEditor>;
@@ -226,10 +246,7 @@ const VERSION_ONE: PriceVersion = {
   formId: null,
 };
 
-function quoteFromVersion(
-  version: PriceVersion,
-  { degree, rush }: { degree: Degree; rush: boolean },
-): Quote {
+function baseForDegree(version: PriceVersion, degree: Degree): number {
   const base =
     degree === "professional_doctorate"
       ? version.professionalBase
@@ -239,6 +256,37 @@ function quoteFromVersion(
   if (base === null) {
     throw new DomainError("INVALID_INPUT", "مقطع تحصیلی معتبر نیست.");
   }
+  return base;
+}
+
+function optionsFromVersion(
+  version: PriceVersion,
+  degree: Degree,
+): PriceOptions {
+  const standard = baseForDegree(version, degree);
+  return {
+    version: version.version,
+    standard,
+    rushTotal: standard + version.rushSurcharge,
+  };
+}
+
+function boundQuote(options: PriceOptions, rush: boolean): VersionedQuote {
+  const totalStars = rush ? options.rushTotal : options.standard;
+  const half = totalStars / 2;
+  return {
+    version: options.version,
+    totalStars,
+    depositStars: half,
+    finalPaymentStars: half,
+  };
+}
+
+function quoteFromVersion(
+  version: PriceVersion,
+  { degree, rush }: { degree: Degree; rush: boolean },
+): Quote {
+  const base = baseForDegree(version, degree);
   const totalStars = base + (rush ? version.rushSurcharge : 0);
   const half = totalStars / 2;
   return { totalStars, depositStars: half, finalPaymentStars: half };
@@ -330,6 +378,22 @@ export function createPricing(options?: PricingOptions): Pricing {
       quoteVersion(input) {
         return { version: 1, ...quoteFromVersion(VERSION_ONE, input) };
       },
+      async options(degree) {
+        return optionsFromVersion(VERSION_ONE, degree);
+      },
+      async bind(degree, shownVersion, rush) {
+        const current = optionsFromVersion(VERSION_ONE, degree);
+        const displayed =
+          shownVersion === VERSION_ONE.version ? current : null;
+        if (
+          !displayed ||
+          displayed.standard !== current.standard ||
+          displayed.rushTotal !== current.rushTotal
+        ) {
+          return { kind: "changed", options: current };
+        }
+        return { kind: "bound", value: boundQuote(current, rush) };
+      },
       async getCurrent() {
         return structuredClone(VERSION_ONE);
       },
@@ -367,6 +431,34 @@ export function createPricing(options?: PricingOptions): Pricing {
   }): Promise<VersionedQuote> {
     const current = await currentVersion();
     return { version: current.version, ...quoteFromVersion(current, input) };
+  }
+  async function priceOptions(degree: Degree): Promise<PriceOptions> {
+    const current = await currentVersion();
+    return optionsFromVersion(current, degree);
+  }
+  async function bind(
+    degree: Degree,
+    shownVersion: number,
+    rush: boolean,
+  ): Promise<PricingChoice<VersionedQuote>> {
+    const current =
+      typeof repository.lockCurrentForShare === "function"
+        ? await repository.lockCurrentForShare()
+        : await repository.getCurrent();
+    if (!current) {
+      throw new DomainError("PRICING_UNAVAILABLE", "قیمت‌ها در دسترس نیستند.");
+    }
+    const currentOptions = optionsFromVersion(current, degree);
+    const shown = await repository.getVersion(shownVersion);
+    if (!shown) return { kind: "changed", options: currentOptions };
+    const displayed = optionsFromVersion(shown, degree);
+    if (
+      displayed.standard !== currentOptions.standard ||
+      displayed.rushTotal !== currentOptions.rushTotal
+    ) {
+      return { kind: "changed", options: currentOptions };
+    }
+    return { kind: "bound", value: boundQuote(currentOptions, rush) };
   }
   async function publish(
     manager: { chatId: string },
@@ -426,6 +518,8 @@ export function createPricing(options?: PricingOptions): Pricing {
       return quote;
     },
     quoteVersion,
+    options: priceOptions,
+    bind,
     getCurrent() {
       return repository.getCurrent();
     },
@@ -455,6 +549,66 @@ export interface OrdersDependencies {
 }
 
 export function createOrders({ repository, pricing, clock, idSource }: OrdersDependencies): Orders {
+  const choiceLocks = new Map<string, Promise<void>>();
+
+  async function withOrderChoiceLock<T>(
+    orderId: string,
+    task: () => Promise<T>,
+  ): Promise<T> {
+    const previous = choiceLocks.get(orderId) ?? Promise.resolve();
+    let release!: () => void;
+    const current = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const next = previous.then(() => current);
+    choiceLocks.set(orderId, next);
+    await previous;
+    try {
+      return await task();
+    } finally {
+      release();
+      const settled = next.then(
+        () => undefined,
+        () => undefined,
+      );
+      if (choiceLocks.get(orderId) === next) {
+        choiceLocks.set(orderId, settled);
+      }
+    }
+  }
+
+  function assertCompleteUnquotedDraft(order: Order): void {
+    if (order.state !== "draft") {
+      throw new DomainError(
+        "INVALID_STATE_TRANSITION",
+        "این عملیات در وضعیت فعلی سفارش مجاز نیست.",
+      );
+    }
+    if (
+      order.university === null ||
+      order.degree === null ||
+      order.major === null ||
+      order.title === null
+    ) {
+      throw new DomainError(
+        "ORDER_INCOMPLETE",
+        "سفارش شما هنوز کامل نشده است و قابل پرداخت نیست.",
+      );
+    }
+    if (
+      order.rush !== null ||
+      order.quoteVersion !== null ||
+      order.totalStars !== null ||
+      order.depositStars !== null ||
+      order.finalPaymentStars !== null
+    ) {
+      throw new DomainError(
+        "INVALID_STATE_TRANSITION",
+        "این عملیات در وضعیت فعلی سفارش مجاز نیست.",
+      );
+    }
+  }
+
   return {
     async createDraft(customerPhone) {
       const now = clock.now();
@@ -510,6 +664,57 @@ export function createOrders({ repository, pricing, clock, idSource }: OrdersDep
 
       await repository.update(next);
       return next;
+    },
+
+    async offerOptions(orderId) {
+      const existing = await repository.getById(orderId);
+      if (!existing) {
+        throw new DomainError("ORDER_NOT_FOUND", "سفارش یافت نشد.");
+      }
+      assertCompleteUnquotedDraft(existing);
+      return pricing.options(existing.degree!);
+    },
+
+    async choose(orderId, shownVersion, rush) {
+      return withOrderChoiceLock(orderId, async () => {
+        const existing =
+          typeof repository.lockById === "function"
+            ? await repository.lockById(orderId)
+            : await repository.getById(orderId);
+        if (!existing) {
+          throw new DomainError("ORDER_NOT_FOUND", "سفارش یافت نشد.");
+        }
+        assertCompleteUnquotedDraft(existing);
+        const decision = await pricing.bind(
+          existing.degree!,
+          shownVersion,
+          rush,
+        );
+        if (decision.kind === "changed") return decision;
+        const quote = decision.value;
+        const next: Order = {
+          ...existing,
+          rush,
+          quoteVersion: quote.version,
+          totalStars: quote.totalStars,
+          depositStars: quote.depositStars,
+          finalPaymentStars: quote.finalPaymentStars,
+          updatedAt: clock.now(),
+        };
+        validateDraft(next);
+        if (repository.updateIfState) {
+          const updated = await repository.updateIfState(next, "draft");
+          if (!updated) {
+            throw new DomainError(
+              "INVALID_STATE_TRANSITION",
+              "این عملیات در وضعیت فعلی سفارش مجاز نیست.",
+            );
+          }
+        } else {
+          await repository.update(next);
+        }
+        return { kind: "bound", value: next };
+      });
     },
 
     async updateTitle(orderId, title) {

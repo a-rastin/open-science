@@ -8,6 +8,7 @@ import {
   type Major,
   type Order,
   type Orders,
+  type PriceOptions,
 } from "../../modules/ordering/index";
 import {
   INVOICE_CURRENCY,
@@ -102,6 +103,7 @@ export interface OperationsScope {
   };
   conversations: {
     get(chatId: string): Promise<Conversation | null>;
+    lock?(chatId: string): Promise<Conversation | null>;
     save(conversation: {
       chatId: string;
       step: string | null;
@@ -174,6 +176,9 @@ const TITLE_PROMPT = "عنوان پروپوزال خود را بنویسید.";
 const EDIT_TITLE_PROMPT = "عنوان جدید پروپوزال خود را بنویسید.";
 const TITLE_UPDATED_MESSAGE = "عنوان سفارش شما به‌روزرسانی شد.";
 const RUSH_PROMPT = "زمان تحویل سفارش را انتخاب کنید.";
+const PRICES_CHANGED_MESSAGE =
+  "قیمت‌ها تغییر کرده‌اند. لطفاً دوباره انتخاب کنید.";
+const PRICING_UNAVAILABLE_MESSAGE = "قیمت‌ها در دسترس نیستند.";
 
 const INVALID_INPUT_MESSAGE = "مقدار واردشده معتبر نیست. لطفاً دوباره تلاش کنید.";
 const ACTIVE_ORDER_EXISTS_MESSAGE = "سفارش فعال دیگری برای این مشتری وجود دارد.";
@@ -271,15 +276,23 @@ function majorKeyboard(degree: Degree): ReplyMarkup {
   };
 }
 
-function rushKeyboard(): ReplyMarkup {
+function rushKeyboard(offerId: string): ReplyMarkup {
   return {
     inline_keyboard: [
       [
-        { text: "عادی", callback_data: "rush:no" },
-        { text: "عجله دارم", callback_data: "rush:yes" },
+        { text: "عادی", callback_data: `rush:${offerId}:no` },
+        { text: "عجله دارم", callback_data: `rush:${offerId}:yes` },
       ],
     ],
   };
+}
+
+function rushOptionsText(options: PriceOptions): string {
+  return [
+    RUSH_PROMPT,
+    `عادی: ${toPersianDigits(options.standard)} ستاره`,
+    `عجله دارم: ${toPersianDigits(options.rushTotal)} ستاره`,
+  ].join("\n");
 }
 
 function quoteText(order: Order): string {
@@ -477,9 +490,38 @@ export function createOperations({
     await send(chatId, TITLE_PROMPT);
   }
 
-  async function askRush(chatId: string, draftOrderId: string) {
-    await uow.run((scope) => scope.conversations.save({ chatId, step: "rush", draftOrderId }));
-    await send(chatId, RUSH_PROMPT, rushKeyboard());
+  async function askRushOffer(chatId: string, draftOrderId: string) {
+    let committed: { offerId: string; options: PriceOptions };
+    try {
+      committed = await uow.run(async (scope) => {
+        const options = await scope.orders.offerOptions(draftOrderId);
+        const offerId = idSource.next();
+        await scope.conversations.save({
+          chatId,
+          step: "rush",
+          draftOrderId,
+          offerId,
+          offerVersion: options.version,
+        });
+        return { offerId, options };
+      });
+    } catch (error) {
+      if (isDomainError(error, "PRICING_UNAVAILABLE")) {
+        await send(
+          chatId,
+          error instanceof DomainError
+            ? error.message
+            : PRICING_UNAVAILABLE_MESSAGE,
+        );
+        return;
+      }
+      throw error;
+    }
+    await send(
+      chatId,
+      rushOptionsText(committed.options),
+      rushKeyboard(committed.offerId),
+    );
   }
 
   async function acceptDeclaration(chatId: string) {
@@ -523,7 +565,7 @@ export function createOperations({
       return;
     }
 
-    await askRush(chatId, draftOrderId);
+    await askRushOffer(chatId, draftOrderId);
   }
 
   async function chooseDegree(chatId: string, draftOrderId: string, degree: string) {
@@ -825,36 +867,130 @@ export function createOperations({
     await send(chatId, message.text, message.replyMarkup);
   }
 
-  async function chooseRush(chatId: string, draftOrderId: string, choice: string) {
-    let updated: Order;
-    let payload: DepositInvoiceEnsurePayload;
-    try {
-      const committed = await uow.run(async (scope) => {
-        const order = await scope.orders.updateDraft(draftOrderId, {
-          rush: choice === "yes",
-        });
-        await scope.conversations.save({
-          chatId,
-          step: "quote",
-          draftOrderId,
-        });
-        if (!isCompleteDraft(order)) {
-          throw new DomainError("ORDER_INCOMPLETE", ORDER_INCOMPLETE_MESSAGE);
-        }
-        const next = buildDepositInvoiceEnsurePayload(order.id, chatId, false);
-        await scheduleDepositInvoiceEnsure(scope, next);
-        return { order, payload: next };
-      });
-      updated = committed.order;
-      payload = committed.payload;
-    } catch (error) {
-      if (!isDomainError(error, "INVALID_INPUT")) throw error;
-      await send(chatId, INVALID_INPUT_MESSAGE);
+  function parseRushChoice(
+    raw: string,
+  ): { offerId: string; rush: boolean } | null {
+    const parts = raw.split(":");
+    if (parts.length !== 2) return null;
+    const [offerId, option] = parts;
+    if (!offerId || (option !== "no" && option !== "yes")) return null;
+    return { offerId, rush: option === "yes" };
+  }
+
+  async function chooseRush(chatId: string, rawValue: string) {
+    const parsed = parseRushChoice(rawValue);
+    if (!parsed) {
+      await send(chatId, STALE_CALLBACK_MESSAGE);
       return;
     }
 
-    await send(chatId, quoteText(updated));
-    await attemptInvoiceEnsure(payload, { rethrow: true });
+    let result:
+      | { kind: "stale" }
+      | { kind: "changed"; offerId: string; options: PriceOptions }
+      | { kind: "bound"; order: Order; payload: DepositInvoiceEnsurePayload };
+    try {
+      result = await uow.run(async (scope) => {
+        const customer = await scope.customers.requireByChat(chatId);
+        const conversation =
+          typeof scope.conversations.lock === "function"
+            ? await scope.conversations.lock(chatId)
+            : await scope.conversations.get(chatId);
+        if (
+          !conversation ||
+          conversation.step !== "rush" ||
+          !conversation.draftOrderId ||
+          conversation.offerId !== parsed.offerId ||
+          conversation.offerVersion === null ||
+          conversation.offerVersion === undefined
+        ) {
+          return { kind: "stale" as const };
+        }
+        const order = await scope.orders.get(conversation.draftOrderId);
+        if (!order || order.customerPhone !== customer.phone) {
+          return { kind: "stale" as const };
+        }
+        if (
+          order.state !== "draft" ||
+          order.university === null ||
+          order.degree === null ||
+          order.major === null ||
+          order.title === null ||
+          order.rush !== null ||
+          order.quoteVersion !== null ||
+          order.totalStars !== null ||
+          order.depositStars !== null ||
+          order.finalPaymentStars !== null
+        ) {
+          return { kind: "stale" as const };
+        }
+        const decision = await scope.orders.choose(
+          order.id,
+          conversation.offerVersion,
+          parsed.rush,
+        );
+        if (decision.kind === "changed") {
+          const offerId = idSource.next();
+          await scope.conversations.save({
+            chatId,
+            step: "rush",
+            draftOrderId: order.id,
+            offerId,
+            offerVersion: decision.options.version,
+          });
+          return {
+            kind: "changed" as const,
+            offerId,
+            options: decision.options,
+          };
+        }
+        const frozen = decision.value;
+        await scope.conversations.save({
+          chatId,
+          step: "quote",
+          draftOrderId: frozen.id,
+        });
+        const payload = buildDepositInvoiceEnsurePayload(
+          frozen.id,
+          chatId,
+          false,
+        );
+        await scheduleDepositInvoiceEnsure(scope, payload);
+        return { kind: "bound" as const, order: frozen, payload };
+      });
+    } catch (error) {
+      if (isDomainError(error, "PRICING_UNAVAILABLE")) {
+        await send(
+          chatId,
+          error instanceof DomainError
+            ? error.message
+            : PRICING_UNAVAILABLE_MESSAGE,
+        );
+        return;
+      }
+      if (
+        isDomainError(error, "INVALID_STATE_TRANSITION") ||
+        isDomainError(error, "ORDER_INCOMPLETE")
+      ) {
+        await send(chatId, STALE_CALLBACK_MESSAGE);
+        return;
+      }
+      throw error;
+    }
+
+    if (result.kind === "stale") {
+      await send(chatId, STALE_CALLBACK_MESSAGE);
+      return;
+    }
+    if (result.kind === "changed") {
+      await send(
+        chatId,
+        `${PRICES_CHANGED_MESSAGE}\n${rushOptionsText(result.options)}`,
+        rushKeyboard(result.offerId),
+      );
+      return;
+    }
+    await send(chatId, quoteText(result.order));
+    await attemptInvoiceEnsure(result.payload, { rethrow: true });
   }
 
   async function sendShop(chatId: string) {
@@ -1164,7 +1300,7 @@ export function createOperations({
     if (order.degree === null) return askDegree(chatId, order.id);
     if (order.major === null) return askMajor(chatId, order.id, order.degree);
     if (order.title === null) return askTitle(chatId, order.id);
-    if (typeof order.rush !== "boolean") return askRush(chatId, order.id);
+    if (typeof order.rush !== "boolean") return askRushOffer(chatId, order.id);
     await send(chatId, orderDetailText(order), orderActionsKeyboard(order));
   }
 
@@ -1635,7 +1771,7 @@ export function createOperations({
     }
 
     if (kind === "rush") {
-      await chooseRush(chatId, draftOrderId, value);
+      await chooseRush(chatId, value);
     }
   }
 

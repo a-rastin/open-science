@@ -451,6 +451,22 @@ function messagesSince(world: ReturnType<typeof createWorld>, mark: number) {
   return world.gateway.messages.slice(mark);
 }
 
+function findRushButtonData(messages: any[], label: string): string {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const markup = messages[index]?.replyMarkup;
+    if (!markup) continue;
+    const rows = markup.inline_keyboard ?? [];
+    for (const row of rows) {
+      for (const button of row) {
+        if (button?.text === label && typeof button.callback_data === "string") {
+          return button.callback_data;
+        }
+      }
+    }
+  }
+  throw new Error(`rush button "${label}" not found`);
+}
+
 function collectUrlButtons(messages: any[]) {
   const buttons: any[] = [];
   const visit = (value: any) => {
@@ -527,7 +543,7 @@ describe("spec-02-ticket-02 Deposit payment message", () => {
     await sendCallback(world, runtime, "major:medicine");
     await sendText(world, runtime, "بررسی نقش هوش مصنوعی در آموزش پزشکی");
     const mark = world.gateway.messages.length;
-    await sendCallback(world, runtime, "rush:yes");
+    await sendCallback(world, runtime, findRushButtonData(world.gateway.messages, "عجله دارم"));
 
     const order = (await runtime.orders.listForCustomer(CUSTOMER_PHONE))[0];
     expect(order.totalStars).toBe(950);
