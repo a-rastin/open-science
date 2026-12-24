@@ -401,3 +401,93 @@ the domain module would cross the module/adapter boundary and duplicate how othe
 receive transaction scopes. Leaving publication without a seam and relying on individual
 repository calls would not hold the lock and insert/advance atomically.
 
+## Price binding compares the displayed pair against the latest version
+
+**Id:** c04d4de4-257d-4de1-81cc-1f3efb80074f
+**Type:** decision
+**Status:** active
+**Evidence:** inferred
+**Source:** dev/specs/spec-08.md "Customer choice and binding"; dev/tickets/spec-08/ticket-05.md; `src/modules/ordering/index.ts` (`Pricing.options`, `Pricing.bind`, `optionsFromVersion`, `boundQuote`); `src/app/operations/index.ts` (`chooseRush`); tests/tdd/spec-08-ticket-05-test-02.ts; commit 400ae7f
+**Revisit when:** the prompt stops showing both Standard and Rush totals, or binding is allowed to use a version other than the current one
+
+`Pricing.options(degree)` returns the current `version`, `standard` total, and `rushTotal` in one read.
+`Pricing.bind(degree, shownVersion, rush)` locks the current price pointer, reloads the stored
+`shownVersion` row, rebuilds its Standard and Rush totals from that immutable row and the Order's
+Degree, and compares only those two totals with the current pair. If either differs it returns
+`{ kind: "changed", options: currentOptions }`; otherwise it returns `{ kind: "bound", value }`
+with `quoteVersion = current.version` taken from the **current** options even when `shownVersion`
+is older. A missing current pointer throws `PRICING_UNAVAILABLE`; a missing shown-version row is
+treated as changed, not as an error.
+
+**Reason:** what the Customer chose is the pair of totals shown on the prompt. A publication that
+changes only the Revision Fee or the other Degree's base still creates a new version without
+changing this Order's pair, so rejecting every version mismatch would force needless re-choices,
+while binding the latest version keeps "the explicit choice, current version, total" consistent.
+Reconstructing the shown pair from the stored version instead of trusting callback or cached
+amounts is what lets the comparison notice a surcharge change even when the Customer chose the
+unchanged Standard option. Changed is returned as a result rather than thrown because the caller
+must commit a replacement offer and both totals in the same transaction; throwing would roll back
+that replacement. Operations catches `PRICING_UNAVAILABLE` on preview or binding, sends the
+Persian unavailable message, and leaves the Draft, pending offer, and invoice work unset rather
+than falling back to initial rates.
+
+**Rejected alternative:** bind only when `shownVersion === current.version`, forcing a new prompt
+on any publication, or throw a domain error on change. Rejected because unrelated price changes
+would interrupt intake without changing a displayed total, and because a thrown change would
+discard the replacement offer the specification requires committing as a result.
+
+## Binding locks the conversation, the Order, then the price pointer FOR SHARE
+
+**Id:** 1b7565cd-d420-4e07-aa7f-1df1d0f1cf33
+**Type:** decision
+**Status:** active
+**Evidence:** inferred
+**Source:** dev/specs/spec-08.md "Customer choice and binding"; dev/tickets/spec-08/ticket-05.md; `src/app/operations/index.ts` (`chooseRush`); `src/modules/ordering/index.ts` (`Orders.choose`, `Pricing.bind`); `src/app/adapters/postgres.ts` (`createConversationStore.lock`, `createOrdersRepository.lockById`, `createPricingRepository.lockCurrentForShare`); tests/tdd/spec-08-ticket-05-test-04.ts; commit 400ae7f
+**Revisit when:** price version rows become mutable, publication stops locking the pointer FOR UPDATE, or another lock enters the binding path
+
+`Operations.chooseRush` opens one transaction, locks the chat's conversation row (`FOR UPDATE` via
+`conversations.lock`), then `Orders.choose` locks the Draft (`FOR UPDATE` via `orders.lockById`),
+and `Pricing.bind` takes `FOR SHARE` on the single `price_current` pointer and reads the
+immutable version row it names in a following statement, holding the lock through commit.
+`Orders.choose` checks the Draft is complete and unquoted, writes through `updateIfState` when
+present, freezes the quote only on `bound`, and writes no Order on `changed`.
+
+**Reason:** two verified chats can hold separate conversation rows for the same phone and race for
+one Draft, so locking only the conversation does not serialize them; locking conversation then
+Order in a fixed order stops that race and leaves one binding, one frozen quote, and one Deposit
+obligation. `FOR SHARE` on the pointer lets concurrent Customer bindings share the price list
+while blocking a publication's `FOR UPDATE` pointer lock until the binding commits, so each
+binding holds a fixed pair without serializing all Customers. The version row is immutable and
+read in a separate statement at READ COMMITTED after the pointer lock is held, so the version
+named by the locked pointer cannot be swapped before it is read.
+
+**Rejected alternative:** lock the pointer `FOR UPDATE` for binding, or read the pointer and
+version in one unlocked query. Rejected because exclusive pointer locks would serialize unrelated
+bindings against each other, while an unlocked read could race publication and bind a pair that
+was no longer current when the Order froze it.
+
+## Optional lock seams and a process-local per-Order mutex back choice binding
+
+**Id:** c9261a32-80ea-42b0-97dd-49c5201d29fd
+**Type:** workaround
+**Status:** active
+**Evidence:** inferred
+**Source:** dev/tickets/spec-08/ticket-05.md; `src/modules/ordering/index.ts` (`withOrderChoiceLock`, `OrdersRepository.lockById?`, `PricingRepository.lockCurrentForShare?`); `src/app/adapters/postgres.ts` (`lockById`, `lockCurrentForShare`, `createConversationStore.lock`); `src/app/operations/index.ts` (`OperationsScope.conversations.lock?`); tests/tdd/spec-08-ticket-05-test-04.ts; commit 400ae7f
+**Revisit when:** every repository and conversation adapter supplies lock methods, or concurrent binding happens across multiple processes without database locks
+
+`Orders.choose` serializes calls per `orderId` through `withOrderChoiceLock`, an in-process
+promise-chain map released and cleaned up in `finally`. Conversation, Order, and Pricing locks are
+optional: adapters implementing `lock`, `lockById`, and `lockCurrentForShare` supply the database
+row locks, while fakes that omit them fall back to `get`, `getById`, and `getCurrent`.
+
+**Reason:** earlier ticket fakes implement only non-locking reads and must keep working for this
+ticket's seam, while a test or single-process runtime racing callbacks without row locks would
+otherwise interleave the Order read-bind-write steps; the promise chain makes the loser run after
+the winner and see the bound Draft, so one binding and one Deposit job result. The trade-off is
+that an adapter omitting the locks gets only `updateIfState` guarding the Order write, not a
+locked price pointer or conversation, and the in-memory map does not coordinate separate processes.
+
+**Rejected alternative:** require the lock methods on all adapters and rewrite earlier fakes.
+Rejected because that edits earlier tickets' seams for this ticket, following the existing
+optional-seam pattern.
+

@@ -33,7 +33,7 @@ name: index
 ## C
 
 - [configuration.md](configuration.md) — required `LOG_LEVEL` versus spec-07 user story 3's promised default (open conflict)
-- [conversation.md](conversation.md) — resume from Order fields, menu interception during intake, atomic conversation clear on cancellation, Manager Draft-reference lookup, and optional pending-offer persistence with pair/Draft validation
+- [conversation.md](conversation.md) — resume from Order fields, menu interception during intake, atomic conversation clear on cancellation, Manager Draft-reference lookup, optional pending-offer persistence with pair/Draft validation, and offer-UUID Rush buttons with stale/foreign callback rejection
 
 ## D
 
@@ -70,7 +70,7 @@ name: index
 ## O
 
 - [operations.md](operations.md) — hand-written SQL migration against the Drizzle ORM/drizzle-kit design (open conflict), per-migration transactions with applied-record inside the transaction, the open `lastDatabaseUrlConnect` workaround for zero-arity connect callbacks, and version-2 definition-pattern dropping of unnamed legacy Order constraints
-- [ordering.md](ordering.md) — frozen quotes, the even-total halves rule, Title-lock enforcement on save, actor-state cancellation matrix, stored acceptance Deadlines, atomic Deadline job scheduling with job-carried retry policy, exponential backoff with Telegram 429 override, missed-marker side-effect boundary, optional conditional repository updates, overdue marker precedence, static version-1 Pricing fallback versus repository-backed fail-closed pricing, gateway-adapter-owned XTR invoice limits with a duplicated Pricing default, and an optional PricingRepository transaction seam for publication
+- [ordering.md](ordering.md) — frozen quotes, the even-total halves rule, Title-lock enforcement on save, actor-state cancellation matrix, stored acceptance Deadlines, atomic Deadline job scheduling with job-carried retry policy, exponential backoff with Telegram 429 override, missed-marker side-effect boundary, optional conditional repository updates, overdue marker precedence, static version-1 Pricing fallback versus repository-backed fail-closed pricing, gateway-adapter-owned XTR invoice limits with a duplicated Pricing default, an optional PricingRepository transaction seam for publication, pair-based price binding against the latest version with changed-price results, conversation→Order→FOR SHARE pointer locking with an in-process per-Order choice mutex and optional lock seams
 
 ## P
 

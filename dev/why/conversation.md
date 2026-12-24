@@ -132,3 +132,34 @@ earlier conversation fakes, or rely only on future Operations code to pass a pai
 Requiring them edits earlier tickets' seams; caller-only checks leave other store callers and
 direct database writes able to persist a half offer or an offer detached from its Draft.
 
+## Rush buttons embed the pending offer UUID and reject stale or foreign choices
+
+**Id:** 7f290a04-49a9-4415-8dc0-0a2109794f02
+**Type:** decision
+**Status:** active
+**Evidence:** inferred
+**Source:** dev/specs/spec-08.md "Customer choice and binding"; dev/tickets/spec-08/ticket-05.md; `src/app/operations/index.ts` (`askRushOffer`, `rushKeyboard`, `parseRushChoice`, `chooseRush`); `src/modules/ordering/index.ts` (`Orders.choose`, `assertCompleteUnquotedDraft`); tests/tdd/spec-08-ticket-05-test-03.ts; commit 400ae7f
+**Revisit when:** a pending offer can be bound by something other than its own inline button, or the conversation stops storing `offerId` and `offerVersion`
+
+`askRushOffer` commits a fresh offer UUID and the price version with the `rush` step for the chat
+and Draft, sends both Persian totals, and puts `rush:<offerId>:no` / `rush:<offerId>:yes` on the
+buttons. On callback, `chooseRush` parses the offer id and option, locks the phone-verified
+Customer's conversation, and requires `step = rush`, a matching `offerId`, a non-null
+`offerVersion`, the conversation's `draftOrderId`, and a Draft owned by that phone with all four
+intake fields and no Rush flag or quote amounts; otherwise it replies with the stale-action message
+and writes nothing. `Orders.choose` repeats the complete unquoted Draft guard under its lock.
+Legacy `rush:no` / `rush:yes` callbacks carry no matching offer id, so they are stale.
+
+**Reason:** a chat can contain prompts from before a restart, buttons from an offer superseded by
+a price change, or a prompt in a foreign chat pointing at the same Draft. A button that does not
+name the offer can only be checked against whatever offer is stored now, so an older button could
+bind a replacement offer the Customer never saw; embedding the offer UUID ties each button to one
+committed offer, and the conversation/Order/pointer locks ensure a replacement or first binding
+wins exactly once. Re-checking the Draft in Orders keeps the invariant even if another caller
+skips the Operations checks.
+
+**Rejected alternative:** keep `rush:no` / `rush:yes` and rely on the stored conversation step,
+offer version, and Draft state to reject stale presses. Rejected because an older button pressed
+after a replacement offer was stored would match the new conversation state and bind the new offer
+instead of being ignored.
+
