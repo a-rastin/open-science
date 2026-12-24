@@ -5,10 +5,10 @@ Open Science (اوپن ساینس) is a Persian-language shop that sells academi
 ## Language
 
 **Customer**:
-A person who buys services from the shop, identified by the verified mobile phone number linked to their Telegram account.
+The student who buys a Service from the shop, identified by the verified mobile phone number linked to their Telegram account.
 _Avoid_: `User`, `Account`, `Client`, `Buyer`
 _Persian equivalent term_: **مشتری**
-کسی که از فروشگاه خدمت می‌خرد و با شماره موبایل تأییدشدهٔ حساب تلگرامش شناخته می‌شود.
+دانشجویی که از فروشگاه خدمت می‌خرد و با شماره موبایل تأییدشدهٔ حساب تلگرامش شناخته می‌شود.
 _Avoid_: `کاربر`, `اکانت`, `خریدار`
 
 **Order**:
@@ -66,6 +66,27 @@ _Avoid_: `Subject`, `Topic`
 _Persian equivalent term_: **عنوان**
 عنوان موقت پروپوزال مشتری که تا پذیرش سفارش توسط مدیر قابل ویرایش است.
 _Avoid_: `موضوع`
+
+**Student Name**:
+The Customer’s full name, required as free text for the Order. The name is not verified.
+_Avoid_: `Account name`, `Telegram display name`
+_Persian equivalent term_: **نام و نام خانوادگی دانشجو**
+نام و نام خانوادگی مشتری که درج آن به‌صورت متن آزاد در سفارش الزامی است. صحت این نام بررسی نمی‌شود.
+_Avoid_: `نام کاربری`, `نام نمایشی تلگرام`
+
+**Supervisor Names**:
+A single required free-text entry naming one or more thesis supervisors for the Order.
+_Avoid_: `Advisor Names`, `Faculty names`
+_Persian equivalent term_: **نام استادان راهنما**
+نام یک یا چند استاد راهنمای پایان‌نامه که مشتری باید در یک پاسخ متنی وارد کند.
+_Avoid_: `نام استادان مشاور`, `نام استادان`
+
+**Advisor Names**:
+A single optional free-text entry naming one or more thesis advisors for the Order. If omitted, the Order has no Advisor Names.
+_Avoid_: `Supervisor Names`, `Faculty names`
+_Persian equivalent term_: **نام استادان مشاور**
+نام یک یا چند استاد مشاور پایان‌نامه که مشتری می‌تواند در یک پاسخ متنی وارد کند. اگر مشتری پاسخی ندهد، نامی برای این بخش ثبت نمی‌شود.
+_Avoid_: `نام استادان راهنما`, `نام استادان`
 
 **Base Price**:
 The price in Stars for a standard Order before any Rush surcharge. The Manager sets it independently for each Degree.
@@ -180,10 +201,10 @@ _Persian equivalent term_: **مدیر**
 _Avoid_: `ادمین`, `اپراتور`, `نویسنده`, `متخصص`
 
 **Draft**:
-The Order state in which the Customer is still filling in the order details and no Deposit has been paid.
+The Order state before payment of the Deposit. Student Name, Supervisor Names and optional Advisor Names are editable until the Quote is fixed, after which only the Title remains editable.
 _Avoid_: `Incomplete`, `Pending`
 _Persian equivalent term_: **پیش‌نویس**
-حالت سفارش که مشتری هنوز جزئیات را تکمیل می‌کند و پیش‌پرداخت پرداخت نشده است.
+وضعیت سفارش پیش از پرداخت پیش‌پرداخت. مشتری تا قطعی شدن قیمت می‌تواند نام و نام خانوادگی دانشجو و نام استادان راهنما و مشاور را ویرایش کند و پس از آن فقط عنوان قابل ویرایش است.
 _Avoid_: `ناتمام`, `در انتظار`
 
 **Awaiting Acceptance**:
