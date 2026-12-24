@@ -138,7 +138,7 @@ Payments, so a refunded Revision Fee re-blocks confirmation until a new fee is a
 
 - Tests assert external behavior at Payments' interface, the refund application operation, dashboard
   HTTP routes, and interactions with Ordering/Revisions gates, using expected values from the
-  requirements/glossary/design (purpose labels, 100-Star fee, state transitions). Tests do not inspect
+  requirements/glossary/design (purpose labels, frozen Revision Fee, state transitions). Tests do not inspect
   private helpers or internal call sequences.
 - Fakes-only testing per DS14: in-memory repositories enforce unique constraints, guarded updates, and
   rollback; a fake Telegram Gateway records refund calls and returns success or typed errors;

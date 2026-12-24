@@ -57,12 +57,11 @@ Customer can hold at most one Active Order.
     decide whether a three-day Deadline is worth the surcharge.
 14. As a verified Customer, I want to see the total, Deposit, and Final Payment in Persian digits, so
     that I know exactly what I will pay now and later.
-15. As a `دکتری حرفه‌ای` Customer, I want a base price of 800 Stars, and as a `دکتری تخصصی بالینی`
-    Customer a base price of 1000 Stars, so that the price matches my Degree.
-16. As a Customer choosing `عجله دارم`, I want 150 Stars added to the total and a three-day Deadline
-    instead of seven days, so that the Rush Order policy is applied once and consistently.
-17. As a verified Customer, I want my quote frozen when all required Order details are present, so that
-    changing nothing can silently change my agreed price.
+15. As a Customer, I want the published base price for my Degree, so that I can compare my options.
+16. As a Customer choosing `عجله دارم`, I want the displayed surcharge and a three-day Deadline
+    instead of seven days, so that I know the cost of faster delivery.
+17. As a verified Customer, I want my quote frozen on a valid choice, so that later price changes
+    cannot change my agreed price.
 18. As a verified Customer, I want the Deposit and Final Payment each to be exactly half of the total
     in whole Stars, so that the later Final Payment is predictable.
 19. As a verified Customer, I want a Deposit Stars invoice with a payment message and URL button, so
@@ -132,10 +131,9 @@ Customer can hold at most one Active Order.
   Payment records/purpose labels, and records Deposit settlement. Platform provides UnitOfWork,
   Telegram Gateway, Clock, ID source, and persistence adapters. No entry module writes Ordering or
   Payments tables directly.
-- **Pricing policy.** Pricing is the single owner of the quote constants and formula: base 800 Stars
-  for `professional_doctorate` (`دکتری حرفه‌ای`) and 1000 Stars for
-  `clinical_specialty_doctorate` (`دکتری تخصصی بالینی`); Rush Order adds 150 Stars; total is in
-  {800, 950, 1000, 1150}; Deposit and Final Payment are each exactly half the total in whole Stars and
+- **Pricing policy.** Pricing owns the published list and formula (spec-08). The initial bases
+  are 800 and 1000 Stars respectively for professional and clinical Degrees. The initial Rush
+  surcharge is 150 Stars. Deposit and Final Payment are equal halves in whole Stars and
   sum to the total. Callers never re-derive prices. `عجله دارم` also determines the Deadline period
   used later by Orders at acceptance (seven days normally, three days for a Rush Order).
 - **Catalogue codes and labels.** Service is `proposal_writing` (`نگارش پروپوزال`). Majors are
@@ -145,9 +143,10 @@ Customer can hold at most one Active Order.
   stored values are codes.
 - **Order lifecycle in this slice.** An Order starts in Draft only after declaration acceptance by a
   verified Customer with no existing Active Order. Draft detail updates store University (non-empty,
-  ≤ 200 characters), Degree, Major (valid for Degree), Title (non-empty, ≤ 500 characters), and an
-  explicit Rush choice. When Degree, Major, Title, and Rush are all present, the Order freezes its
-  quote from Pricing. A complete Draft with an applied unrefunded Deposit moves to Awaiting Acceptance.
+  ≤ 200 characters), Degree, Major (valid for Degree), Title (non-empty, ≤ 500 characters).
+  Orders checks the explicit choice against both displayed totals (spec-08). A changed pair
+  requires another choice. Otherwise freeze Rush, quote and source version together.
+  A complete Draft with an applied unrefunded Deposit moves to Awaiting Acceptance.
   Draft cancellation by the Customer frees the slot and clears the conversation's draft reference.
   Title is editable only in Draft and Awaiting Acceptance; acceptance (owned by a later specification)
   locks it. All state transitions are guarded by source state and yield typed domain errors for
@@ -157,18 +156,17 @@ Customer can hold at most one Active Order.
   occupy it. The guard and a partial unique database index both enforce one Active Order per Customer.
 - **Order persistence.** The Order record owns Customer phone, Service, state, declaration acceptance
   time, detail fields (nullable while Draft), frozen quote fields, and lifecycle timestamps including
-  acceptance, Deadline, readiness, missed Deadline, and cancellation as they become relevant. Non-Draft
-  states require complete detail and quote fields; quote halves are equal positive integers summing
+  acceptance, Deadline, readiness, missed Deadline, and cancellation as they become relevant. Only Draft
+  and Cancelled may lack complete details and a quote; quote halves are equal positive integers summing
   to the total; Major must be valid for Degree. The Orders interface exposes guarded operations for
-  the flows in this slice: create Draft, update Draft details, update Title, record Deposit settled,
+  the flows in this slice: create Draft, update Draft details, choose, update Title, record Deposit settled,
   cancel Draft/customer, read an Order, list Orders for a Customer, and find the Active Order. It also
   exposes the future guarded transitions described by the design so later specifications add only
   their entry flows.
 - **Invoices.** The Deposit invoice is created once per Order and purpose with amount equal to the
-  Frozen Deposit, currency `XTR`, and a unique payload of the form `os:invoice:<invoiceId>`. Creation
-  obtains the invoice link from the Telegram Gateway first and then records the invoice; an existing
-  invoice for the Order/purpose is reused. The bot sends or resends a payment message with a URL
-  button pointing at the stored invoice link.
+  Frozen Deposit, currency `XTR`, and a unique payload of the form `os:invoice:<invoiceId>`. Queue
+  `invoice.ensure` with the quote. After commit, obtain or reuse the link and send the payment
+  button under spec-08.
 - **Payment observation and settlement.** A pre-checkout query resolves the invoice by payload and
   checks invoice existence, that the querying Telegram user belongs to a chat bound to the invoice's
   Customer, exact amount and Stars currency, and that the Order is a complete Draft with no applied
@@ -198,7 +196,7 @@ Customer can hold at most one Active Order.
 ## Testing Decisions
 
 - Tests assert observable behavior through module interfaces and application operations with expected
-  values from the requirements/design constants (for example quoted totals 800/950/1000/1150 and each
+  values from the initial price list (for example quoted totals 800/950/1000/1150 and each
   half), not from re-running production pricing logic. Tests do not inspect private helpers or internal
   call order.
 - Testing uses fakes only per DS14: in-memory repositories enforce unique constraints, guarded state

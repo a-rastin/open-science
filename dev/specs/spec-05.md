@@ -7,7 +7,7 @@ name: spec-05
 ## Problem Statement
 
 After the Customer receives the first Deliverable, they may want changes: one Revision is free for one
-month after the first Deliverable, later or additional Revisions cost a fixed 100-Star Revision Fee,
+month after the first Deliverable, later or additional Revisions cost a Revision Fee (initially 100 Stars),
 Revision Requests are made from free text and/or a single `.docx` that stays editable until the
 Manager confirms it, and the Revision itself has a fixed four-day turnaround. The shop must preserve
 old Deliverable versions, number new versions, evaluate free versus paid eligibility at the right
@@ -20,7 +20,7 @@ a single `.docx`. The request is Submitted and can be edited or withdrawn until 
 it; each `.docx` is forwarded to the Manager's Telegram chat by a durable job and shown with text and
 file metadata in the Manager dashboard. The Revision Window is fixed as 30 whole 24-hour periods from
 the earliest released Deliverable and is never extended. If the request qualifies inside the window
-while the single Free Revision Entitlement is unspent, it is free; otherwise a 100-Star Revision Fee
+while the single Free Revision Entitlement is unspent, it is free; otherwise a Revision Fee
 invoice is issued and payment is required before confirmation. The Manager confirms from the revisions
 queue: confirmation either atomically spends the entitlement on the free path inside the window or
 requires an applied unrefunded Revision Fee Payment, then sets Confirmed, starts the four-day
@@ -82,14 +82,14 @@ Order slot.
 24. As the shop, I want a free-eligible request that reaches confirmation after the window ends or
     after another free confirmation to switch to the fee path at confirmation, so that confirmation
     re-evaluates eligibility.
-25. As the Customer, I want a 100-Star Revision Fee invoice issued when a fee is required at
+25. As the Customer, I want a Revision Fee invoice issued when a fee is required at
     submission, so that I can pay before the Manager confirms.
 26. As the Customer, I want the Revision Fee invoice ensured and its payment message sent if the fee
     becomes required only when the window expires before confirmation, so that I can still pay.
 27. As the shop, I want one Revision Fee invoice per Revision Request reused on repeated requests, so
     that conflicting invoices cannot be paid.
 28. As the Customer, I want Revision Fee pre-checkout approved only when the invoice exists, belongs to
-    my verified Customer identity, matches 100 Stars and `XTR`, my request is Submitted with
+    my verified Customer identity, matches the frozen fee and `XTR`, my request is Submitted with
     `fee_required` true, and no applied unrefunded Revision Fee exists, so that wrong payments are
     rejected.
 29. As the Customer, I want a rejected Revision Fee pre-checkout to show a Persian reason, so that I
@@ -143,7 +143,7 @@ Order slot.
     unchanged after a Revision fulfilment, so that the Revision Window anchor never moves.
 49. As a Customer, I want to submit another Revision Request after a request is Withdrawn or Fulfilled,
     evaluated against the current fee/window rules, so that I can ask for more changes when allowed.
-50. As a Customer, I want a late Revision after the one-month Revision Window to cost the 100-Star
+50. As a Customer, I want a late Revision after the one-month Revision Window to cost the published
     Revision Fee, so that the paid rule is applied consistently.
 51. As the shop, I want stale revision intake messages, callbacks, and Manager actions on requests in
     the wrong state to receive Persian explanations without side effects, so that old buttons or
@@ -188,15 +188,15 @@ Order slot.
   confirmation. `fee_required` is false only inside the window with the entitlement unspent;
   otherwise true. Later Deliverables never update the first released Deliverable time.
 - **Submission and fee invoice.** On submit, Revisions creates the Submitted request with content and
-  evaluates `fee_required`. When true, the application operation ensures a Revision Fee invoice for
-  this request (purpose `revision_fee`, 100 Stars, currency `XTR`, shared payload scheme) and enqueues
-  its payment message; the bot shows fee state and payment action. An existing invoice for the request
-  is reused. Editing content while Submitted preserves the request and invoice/payment linkage.
+  evaluates `fee_required`. When true, Revisions freezes the current fee and source version and
+  the operation queues `revision_fee` invoicing in XTR under spec-08. Otherwise both fields
+  remain null. The bot shows the fee state and payment action when required.
+  Editing content while Submitted preserves the request and invoice/payment linkage.
   Withdrawal records Withdrawn, frees the active-request slot, and leaves paid fees recorded for the
   Manager to refund separately.
 - **Revision Fee pre-checkout and settlement.** Pre-checkout resolves the invoice payload, verifies
   invoice existence, that the querying Telegram user belongs to a chat bound to the invoice's
-  Customer, amount equals 100 Stars, currency is `XTR`, the request is Submitted with `fee_required`
+  Customer, amount matches the frozen fee, currency is `XTR`, the request is Submitted with `fee_required`
   true, and no applied unrefunded Revision Fee exists. It answers ok or a Persian reason with no state
   changes. Successful payment observations are idempotent by Telegram charge id. A new Revision Fee
   Payment records purpose, amount, request reference, Telegram identifiers, and paid time; if the
@@ -207,10 +207,11 @@ Order slot.
 - **Confirmation.** Confirm is guarded to Submitted. Inside the confirmation transaction, Revisions
   re-evaluates eligibility against the Clock, window end, and entitlement. On the free path (still
   inside window and entitlement unspent), it conditionally sets the free-spend timestamp and charge
-  kind `free`. Otherwise it takes the fee path: sets `fee_required` true if needed, ensures the
-  Revision Fee invoice and payment message, and requires an applied unrefunded Revision Fee Payment
-  for the request; with none, confirmation fails with `REVISION_FEE_UNPAID` so the Manager can retry
-  after payment. On a valid path the transaction sets status Confirmed, confirmation time, charge kind,
+  kind `free`. Otherwise freeze the current fee and version if not yet assessed, set
+  `fee_required` and queue invoicing. Without an applied unrefunded Payment for this request
+  and amount, commit the assessment and work and return `REVISION_FEE_UNPAID` without
+  confirming. The Manager can retry after payment. On a valid path the transaction sets
+  status Confirmed, confirmation time, charge kind,
   turnaround deadline as confirmation plus `4 × 24 × 60 × 60 × 1000` milliseconds, moves the Order
   from Delivered to In Revision, and schedules `revision.deadline_due` with dedupe key
   `revision:<requestId>:deadline`. Only one confirmation can win the guarded transition/spend.
@@ -260,7 +261,7 @@ Order slot.
   unchanged by later versions, entitlement not spent at submit/edit/withdraw, spent exactly once on
   free confirmation, free-eligible submission that reaches confirmation after window switching to fee,
   concurrent confirmations spending once, and charge kind/timestamps.
-- Fee tests cover invoice ensured at submission and at reveal-at-confirmation, invoice reuse, 100-Star
+- Fee tests cover invoice ensured at submission and at reveal-at-confirmation, invoice reuse, frozen
   amount and `XTR`, pre-checkout acceptance/rejection cases (owner, amount, currency, status,
   fee-required, applied fee), idempotent charge settlement, applied reply, unattached late/mismatch
   payments, refunded fee re-blocking confirmation, and `REVISION_FEE_UNPAID` rejection plus retry
@@ -291,7 +292,6 @@ Order slot.
 The free Revision belongs to the Order rather than to the first request: withdrawing a Submitted
 request does not consume it, and a later request can still be free if it is confirmed inside the
 window and the entitlement remains unspent. The Revision Window is anchored to the first released
-Deliverable and intentionally cannot be extended. Fee timing (invoice at submission, confirmation gate
-on the applied payment) prevents the Manager from starting unpaid work while allowing the Customer to
-pay while the request is still Submitted. Refund implications are completed in spec-06; this
+Deliverable and intentionally cannot be extended. Requiring payment before confirmation on the
+fee path prevents unpaid work while allowing payment on a Submitted request. Refund implications are completed in spec-06; this
 specification only records fees and checks unrefunded applied payments.

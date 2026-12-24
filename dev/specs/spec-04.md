@@ -61,8 +61,8 @@ current released Deliverable from `سفارش‌های من`.
     if the Deadline is still ahead.
 15. As a Customer, I want the ready notice to include the Final Payment action, so that I can start the
     second half payment from the notice.
-16. As the Manager, I want the first upload to ensure the Final Payment invoice exists and its payment
-    message is available, so that the ready notice and payment action have a valid target.
+16. As the Manager, I want the first upload to start Final Payment invoicing immediately,
+    so that the ready notice and payment action have a valid target.
 17. As the Customer, I want the Final Payment to be the remaining half of my frozen quote in whole
     Stars, so that the total I pay matches the displayed quote.
 18. As a Customer, I want the same Final Payment invoice reused on repeated payment requests, so that I
@@ -147,8 +147,9 @@ current released Deliverable from `سفارش‌های من`.
   delivered time across the Order's versions. Raw package bytes are never stored in module storage.
 - **First readiness.** On an In Progress Order with a valid relayed package, the application operation
   opens one transaction: register the new version, move the Order to Awaiting Final Payment with a
-  readiness timestamp, ensure the Final Payment invoice exists, and enqueue the ready notice with a
-  deterministic dedupe key (for example `order:<orderId>:ready`). The notice text contains
+  readiness timestamp, and queue Final Payment invoicing under spec-08. After commit the worker
+  ensures the invoice and queues the ready notice with a deterministic key
+  (for example `order:<orderId>:ready`). The notice text contains
   `پروپوزال شما آماده است!` and carries the Final Payment action; wording and delivery belong to
   Notifications. The ready notice is attempted immediately after commit and remains a durable job on
   failure; it is not delayed until the Deadline.
@@ -209,8 +210,8 @@ current released Deliverable from `سفارش‌های من`.
   ignored, no DB write on invalid package, relay reference capture, temporary file cleanup on success
   and failure, version append numbering and uniqueness, current/latest selection, first delivered time
   computation, and delivery by stored reference.
-- Application operation tests cover the first upload (In Progress → Awaiting Final Payment, ready job,
-  Final Payment invoice ensure), replacement upload (new version unreleased, no ready notice), Final
+- Application operation tests cover the first upload (In Progress → Awaiting Final Payment, invoice
+  job followed by ready notice), replacement upload (new version unreleased, no ready notice), Final
   Payment pre-checkout acceptance/rejection cases, idempotent successful payment settlement, atomic
   release marking version delivered and enqueueing delivery, unattached and mismatch observations,
   cancellation making the invoice unpayable, and customer resend only for released versions.
