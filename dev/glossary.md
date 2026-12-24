@@ -12,17 +12,17 @@ _Persian equivalent term_: **مشتری**
 _Avoid_: `کاربر`, `اکانت`, `خریدار`
 
 **Order**:
-The single engagement that binds one customer to one service, carrying one price, one deadline, and one lifecycle.
+One Customer’s engagement for one Service fixed at Draft creation, with its own price, Deadline and lifecycle.
 _Avoid_: `Purchase`, `Transaction`, `Item`, `Product`, `Cart item`
 _Persian equivalent term_: **سفارش**
-تعهد به انجام یک خدمت برای یک مشتری که یک قیمت، یک مهلت و یک چرخهٔ حیات دارد.
+سفارش یک مشتری برای یک خدمت با قیمت، مهلت و چرخهٔ مستقل که نوع خدمت آن از زمان ایجاد پیش‌نویس ثابت است.
 _Avoid_: `خرید`, `تراکنش`, `آیتم`, `محصول`
 
 **Active Order**:
-An Order that occupies the Customer's single allowed slot, that is, any Order in Draft, Awaiting Acceptance, In Progress, Awaiting Final Payment, or Awaiting Delivery; a Delivered, In Revision, or Cancelled Order does not occupy the slot.
+A Draft, Awaiting Acceptance, In Progress, Awaiting Final Payment or Awaiting Delivery Order. A Customer may have one such Order per Service, excluding Delivered, In Revision and Cancelled Orders.
 _Avoid_: `Open order`, `Running order`, `Current order`
 _Persian equivalent term_: **سفارش فعال**
-سفارشی که جایگاه تکِ مجاز مشتری را اشغال می‌کند؛ یعنی هر سفارشی که در یکی از حالت‌های پیش‌نویس، در انتظار تأیید مدیر، در حال نگارش، در انتظار تسویه یا در انتظار تحویل است. سفارش تحویل‌شده، در حال بازنگری یا لغوشده جایگاه را اشغال نمی‌کند.
+سفارشی در وضعیت پیش‌نویس، در انتظار تأیید مدیر، در حال نگارش، در انتظار تسویه یا در انتظار تحویل. هر مشتری برای هر خدمت حداکثر یک سفارش فعال دارد؛ سفارش‌های تحویل‌شده، در حال بازنگری و لغوشده در این شمارش نمی‌آیند.
 _Avoid_: `سفارش باز`, `سفارش جاری`
 
 **Service**:
@@ -33,10 +33,10 @@ _Persian equivalent term_: **خدمت**
 _Avoid_: `محصول`, `پلن`, `بسته`
 
 **Thesis Proposal Writing**:
-The only Service in version 1: preparing a proposal for the Customer’s thesis.
+The Service of preparing a proposal for the Customer’s thesis. Orders predating the second Service remain thesis Orders with existing Quotes and Payments intact and no new information required.
 _Avoid_: `Proposal Writing`, `Thesis Writing`
 _Persian equivalent term_: **نگارش پروپوزال پایان‌نامه**
-تنها خدمت نسخهٔ ۱، تهیهٔ پروپوزال پایان‌نامه برای مشتری است.
+خدمت تهیهٔ پروپوزال پایان‌نامهٔ مشتری. سفارش‌های پیش از عرضهٔ خدمت دوم همچنان سفارش پایان‌نامه‌اند و بدون نیاز به اطلاعات تازه، با حفظ قیمت قطعی و پرداخت‌های قبلی ادامه می‌یابند.
 _Avoid_: `نگارش پروپوزال`, `نگارش پایان‌نامه`
 
 **Degree**:
@@ -54,10 +54,10 @@ _Persian equivalent term_: **رشتهٔ تحصیلی**
 _Avoid_: `گرایش`, `دیسیپلین`
 
 **University**:
-The name of the institution the customer studies at, entered as free text.
+The free-text name of the institution where the Customer studies for a thesis or where the research project takes place.
 _Avoid_: `College`, `Institute`, `Faculty`
 _Persian equivalent term_: **دانشگاه**
-نام مؤسسهٔ محل تحصیل مشتری که به‌صورت متن آزاد نوشته می‌شود.
+نام دانشگاه محل تحصیل مشتری در سفارش پایان‌نامه یا محل انجام مطالعه در سفارش طرح تحقیقاتی، به‌صورت متن آزاد.
 _Avoid_: `دانشکده`, `مؤسسه`
 
 **Title**:
@@ -89,52 +89,52 @@ _Persian equivalent term_: **نام استادان مشاور**
 _Avoid_: `نام استادان راهنما`, `نام استادان`
 
 **Base Price**:
-The price in Stars for a standard Order before any Rush surcharge. The Manager sets it independently for each Degree.
+The standard price in Stars before discounts, Wallet credit or Rush surcharge. The Manager sets price and availability independently for each thesis Degree and for Research Project Proposal Writing (initially 800 Stars).
 _Avoid_: `Order total`, `Deposit`
 _Persian equivalent term_: **قیمت پایه**
-قیمت سفارش عادی به ستاره، بدون هزینهٔ سفارش فوری، که مدیر برای هر مقطع تحصیلی جداگانه تعیین می‌کند.
+قیمت عادی به ستاره پیش از تخفیف، کسر اعتبار و هزینهٔ فوریت. مدیر قیمت و امکان سفارش را برای هر مقطع پایان‌نامه و برای نگارش پروپوزال طرح تحقیقاتی (در ابتدا ۸۰۰ ستاره) جداگانه تعیین می‌کند.
 _Avoid_: `مبلغ کل سفارش`, `پیش‌پرداخت`
 
 **Price Offer**:
-The standard and Rush totals shown to the Customer before selection. An offer is not binding and must reflect current prices when the Customer chooses.
+The non-binding standard and Rush totals after any discount and optional Wallet use. A change to either total or loss of the selected code or credit requires a fresh choice.
 _Avoid_: `Quote`, `Invoice`
 _Persian equivalent term_: **پیشنهاد قیمت**
-مبلغ سفارش عادی و فوری که پیش از انتخاب به مشتری نمایش داده می‌شود. این مبالغ قطعی نیستند و هنگام انتخاب مشتری باید با قیمت‌های روز مطابقت داشته باشند.
+مبالغ غیرقطعی سفارش عادی و فوری پس از اعمال تخفیف و اعتبار انتخابی. تغییر هر یک از دو مبلغ یا از دست رفتن کد یا اعتبار انتخابی مستلزم انتخاب دوباره است.
 _Avoid_: `قیمت قطعی`, `فاکتور`
 
 **Quote**:
-The Order total fixed when the Customer selects a current standard or Rush price. Later price changes leave both halves unchanged, even before the Deposit is paid.
+The net Stars due for the selected current Price Offer, possibly zero. The discount, Wallet contribution and both amounts due are fixed at selection, even before the Deposit.
 _Avoid_: `Price Offer`, `Estimate`
 _Persian equivalent term_: **قیمت قطعی**
-مبلغ کل سفارش که با انتخاب قیمت معتبر عادی یا فوری از سوی مشتری قطعی می‌شود. تغییرات بعدی قیمت، حتی پیش از پرداخت پیش‌پرداخت، اثری بر مبلغ پیش‌پرداخت و تسویه ندارد.
+مبلغ خالص قابل پرداخت به ستاره برای گزینهٔ معتبر انتخاب‌شده که می‌تواند صفر باشد. تخفیف، سهم کیف پول و مبالغ پیش‌پرداخت و تسویه از لحظهٔ انتخاب، حتی پیش از پیش‌پرداخت، ثابت‌اند.
 _Avoid_: `پیشنهاد قیمت`, `برآورد هزینه`
 
 **Deposit**:
-The first half of the Order total, paid to start the Order.
+The first half of the Quote rounded up to whole Stars. A zero Deposit is satisfied at selection without a Payment.
 _Avoid_: `Advance`, `Prepayment`, `Down payment`
 _Persian equivalent term_: **پیش‌پرداخت**
-نیمی از مبلغ کل سفارش که برای شروع سفارش پرداخت می‌شود.
+نصف قیمت قطعی با گرد کردن رو به بالا به ستارهٔ کامل. پیش‌پرداخت صفر در لحظهٔ انتخاب بدون ثبت پرداخت انجام‌شده محسوب می‌شود.
 _Avoid_: `بیعانه`, `ودیعه`, `علی‌الحساب`
 
 **Final Payment**:
-The remaining half of the Order total, paid before the Deliverable is released.
+The remainder of the Quote after the Deposit. A zero remainder needs no Payment and the Deliverable is sent as soon as ready.
 _Avoid_: `Second payment`, `Balance`, `Settlement`
 _Persian equivalent term_: **تسویه**
-نیمهٔ باقی‌ماندهٔ مبلغ سفارش که پیش از تحویل بستهٔ تحویل پرداخت می‌شود.
+ماندهٔ قیمت قطعی پس از پیش‌پرداخت. ماندهٔ صفر نیازی به پرداخت ندارد و بستهٔ تحویل به‌محض آماده شدن ارسال می‌شود.
 _Avoid_: `پرداخت دوم`, `مانده`, `تسویه‌حساب`
 
 **Payment**:
-A successful transfer of Stars toward an Order, labelled with the purpose it settles; a refund is recorded on the same Payment.
+An actual positive transfer of Telegram Stars for a Deposit, Final Payment or Revision Fee, including any refund recorded against that transfer. Wallet credit and zero amounts are not Payments.
 _Avoid_: `Transaction`, `Receipt`, `Invoice`, `Charge`, `Refund` (as a separate thing)
 _Persian equivalent term_: **پرداخت**
-انتقال موفق ستاره به‌سوی یک سفارش که با هدفی که تسویه می‌کند برچسب می‌خورد؛ بازپرداخت روی همان پرداخت ثبت می‌شود.
+انتقال واقعی مبلغ مثبت به ستارهٔ تلگرام برای پیش‌پرداخت، تسویه یا هزینهٔ بازنگری که بازپرداخت احتمالی آن روی همان پرداخت ثبت می‌شود. اعتبار کیف پول و مبالغ صفر پرداخت نیستند.
 _Avoid_: `تراکنش`, `فیش`, `صورت‌حساب`
 
 **Rush Order**:
-An Order that is delivered in three days instead of seven and carries a surcharge on its total.
+An Order with a three-day rather than seven-day preparation period and a surcharge common to both Services.
 _Avoid_: `Express`, `Fast`, `Urgent`
 _Persian equivalent term_: **سفارش فوری**
-سفارشی که در سه روز به‌جای هفت روز انجام می‌شود و بار مالی اضافه دارد.
+سفارشی با مهلت آماده‌سازی سه‌روزه به‌جای هفت‌روزه و هزینهٔ فوریت مشترک برای هر دو خدمت.
 _Avoid_: `اکسپرس`, `فوری`
 
 **Star**:
@@ -187,10 +187,10 @@ _Persian equivalent term_: **سهمیهٔ بازنگری رایگان**
 _Avoid_: `کوپن`, `سهمیه`
 
 **Revision Fee**:
-The fixed Stars amount charged for a Revision that the Free Revision Entitlement does not cover.
+The Stars amount common to both Services for a Revision not covered by the Free Revision Entitlement. Neither a Discount Code nor Wallet credit applies.
 _Avoid_: `Penalty`, `Extra charge`
 _Persian equivalent term_: **هزینهٔ بازنگری**
-مبلغ ثابت ستاره برای بازنگری‌ای که سهمیهٔ بازنگری رایگان پوشش نمی‌دهد.
+مبلغ بازنگری خارج از سهمیهٔ رایگان که برای هر دو خدمت یکسان است. کد تخفیف و اعتبار کیف پول شامل این هزینه نمی‌شوند.
 _Avoid_: `جریمه`, `هزینهٔ اضافه`
 
 **Manager**:
@@ -201,17 +201,17 @@ _Persian equivalent term_: **مدیر**
 _Avoid_: `ادمین`, `اپراتور`, `نویسنده`, `متخصص`
 
 **Draft**:
-The Order state before payment of the Deposit. Student Name, Supervisor Names and optional Advisor Names are editable until the Quote is fixed, after which only the Title remains editable.
+An Order before its Deposit is satisfied. Names, Study Type and Additional Details are editable until the Quote is fixed; afterwards only the Title remains editable until Manager acceptance.
 _Avoid_: `Incomplete`, `Pending`
 _Persian equivalent term_: **پیش‌نویس**
-وضعیت سفارش پیش از پرداخت پیش‌پرداخت. مشتری تا قطعی شدن قیمت می‌تواند نام و نام خانوادگی دانشجو و نام استادان راهنما و مشاور را ویرایش کند و پس از آن فقط عنوان قابل ویرایش است.
+سفارشی که مرحلهٔ پیش‌پرداخت آن هنوز تکمیل نشده است. نام‌ها، نوع مطالعه و توضیحات اضافه تا قطعی شدن قیمت و پس از آن فقط عنوان تا پذیرش مدیر قابل ویرایش‌اند.
 _Avoid_: `ناتمام`, `در انتظار`
 
 **Awaiting Acceptance**:
-The Order state after the Deposit is paid and before the Manager accepts the Order; the Title is still editable.
+The Order state after the Deposit is satisfied, including automatically at zero, and before Manager acceptance; the Title is still editable.
 _Avoid_: `Pending review`, `Submitted`
 _Persian equivalent term_: **در انتظار تأیید مدیر**
-حالت سفارش پس از پرداخت پیش‌پرداخت و پیش از پذیرش مدیر؛ عنوان هنوز قابل ویرایش است.
+وضعیت سفارش پس از تکمیل پیش‌پرداخت، حتی به‌صورت خودکار با مبلغ صفر، و پیش از پذیرش مدیر؛ عنوان همچنان قابل ویرایش است.
 _Avoid_: `در انتظار بررسی`
 
 **In Progress**:
@@ -229,17 +229,17 @@ _Persian equivalent term_: **در انتظار تسویه**
 _Avoid_: `آماده`
 
 **Awaiting Delivery**:
-The Active Order state after Final Payment and before Telegram confirms the first successful send of the Deliverable to the Customer.
+The Active Order state with a ready Deliverable and no outstanding Final Payment, before the first successful send confirmed by Telegram.
 _Avoid_: `Paid`, `Delivered`, `Sending`
 _Persian equivalent term_: **در انتظار تحویل**
-وضعیت سفارش فعال پس از تسویه و پیش از آنکه تلگرام نخستین ارسال موفق بستهٔ تحویل به مشتری را تأیید کند.
+وضعیت سفارش فعال با بستهٔ آماده و بدون بدهی تسویه، پیش از تأیید نخستین ارسال موفق توسط تلگرام.
 _Avoid_: `تسویه‌شده`, `تحویل‌شده`, `در حال ارسال`
 
 **Delivered**:
-The Order state in which the Final Payment is paid and Telegram has confirmed successful sending of the current Deliverable to the Customer.
+The Order state with the Final Payment satisfied and successful sending of the current Deliverable confirmed by Telegram.
 _Avoid_: `Finished`, `Completed`
 _Persian equivalent term_: **تحویل‌شده**
-حالتی که تسویه پرداخت شده و تلگرام ارسال موفق بستهٔ تحویل جاری به مشتری را تأیید کرده است.
+وضعیت سفارش تسویه‌شده‌ای که تلگرام ارسال موفق نسخهٔ جاری بستهٔ تحویل آن را تأیید کرده است.
 _Avoid_: `تمام‌شده`, `تکمیل‌شده`
 
 **In Revision**:
@@ -283,3 +283,108 @@ _Avoid_: `Cancelled`, `Reverted`
 _Persian equivalent term_: **پس‌گرفته‌شده**
 وضعیت درخواست بازنگری که مشتری پیش از تأیید مدیر آن را پس گرفته است.
 _Avoid_: `لغوشده`
+
+**Research Project Proposal Writing**:
+The Service of preparing a research project proposal, with a Base Price independent of Degree.
+_Avoid_: `Research Project Writing`
+_Persian equivalent term_: **نگارش پروپوزال طرح تحقیقاتی**
+خدمت تهیهٔ پروپوزال طرح تحقیقاتی با قیمت پایهٔ مستقل از مقطع تحصیلی.
+_Avoid_: `نگارش طرح`
+
+**Study Type**:
+One required choice among ten study descriptions for new Orders, including a general observational category and explicit uncertainty, with no effect on price or Deadline. A missing answer on an older Order is distinct from choosing unknown.
+_Avoid_: `Methodology`
+_Persian equivalent term_: **نوع مطالعه**
+پاسخ الزامی سفارش‌های جدید از میان ده گزینه، از جمله «مشاهده‌ای» و «نوع مطالعه را نمی‌دانم»، بدون اثر بر قیمت یا مهلت. ثبت نشدن پاسخ در سفارش قبلی با انتخاب «نمی‌دانم» تفاوت دارد.
+_Avoid_: `روش تحقیق`
+
+**Additional Details**:
+Optional text of up to 500 words about an Order, without attachments.
+_Avoid_: `Revision notes`
+_Persian equivalent term_: **توضیحات اضافه**
+متن اختیاری حداکثر ۵۰۰ کلمه‌ای دربارهٔ سفارش، بدون پیوست.
+_Avoid_: `توضیحات بازنگری`
+
+**Channel Membership**:
+Membership of the public shop channel required for bot interaction except membership guidance and support contacts. Order notifications and paid deliveries continue after departure.
+_Avoid_: `Subscription`
+_Persian equivalent term_: **عضویت در کانال**
+عضویت در کانال عمومی فروشگاه که برای کار با ربات، به‌جز دریافت راهنمای عضویت و اطلاعات تماس پشتیبانی، الزامی است. خروج از کانال مانع اعلان‌های سفارش و تحویل فایل‌های پرداخت‌شده نیست.
+_Avoid_: `اشتراک`
+
+**Discount Code**:
+A shop-wide single-use code issued by the Manager for one or both Services, optionally expiring, worth an integer 1–99% of Base Price only. An Order can combine one code with Wallet credit, applied after the discount.
+_Avoid_: `Voucher`
+_Persian equivalent term_: **کد تخفیف**
+کد یک‌بارمصرف در کل فروشگاه که مدیر برای یک یا هر دو خدمت، با یا بدون انقضا، صادر می‌کند و فقط از قیمت پایه درصد صحیحی بین ۱ تا ۹۹ می‌کاهد. در هر سفارش حداکثر یک کد و پس از آن اعتبار کیف پول قابل استفاده است.
+_Avoid_: `کوپن`
+
+**Wallet**:
+The Customer’s non-transferable, non-withdrawable shop credit from invitations, not a Telegram Stars balance. Credit cannot be purchased and each unit offsets one Star.
+_Avoid_: `Telegram balance`
+_Persian equivalent term_: **کیف پول**
+اعتبار داخلی مشتری از محل دعوت، جدا از موجودی ستارهٔ تلگرام و غیرقابل خرید، برداشت یا انتقال. هر واحد اعتبار معادل یک ستاره از مبلغ پرداختی می‌کاهد.
+_Avoid_: `موجودی تلگرام`
+
+**Invitation Code**:
+A personal, reusable code identifying the direct inviter. A Customer may register one other Customer’s code once before creating any Order, including a legacy Draft; self-invitation and cycles are invalid.
+_Avoid_: `Discount Code`
+_Persian equivalent term_: **کد دعوت**
+کد اختصاصی و چندبارمصرف معرف دعوت‌کنندهٔ مستقیم. هر مشتری فقط یک بار و پیش از ایجاد هرگونه سفارش می‌تواند کد مشتری دیگری را ثبت کند؛ حتی پیش‌نویس قبلی مانع ثبت است و دعوت از خود یا دعوت حلقه‌ای مجاز نیست.
+_Avoid_: `کد تخفیف`
+
+**Invitation Reward**:
+A permanent 200-unit Wallet credit to the inviter alone, once per distinct invitee without limit, for the first successful delivery of a settled Order with no prior refund, even at zero. Creation order and later refunds are irrelevant.
+_Avoid_: `Cashback`
+_Persian equivalent term_: **پاداش دعوت**
+اعتبار بدون انقضای ۲۰۰ واحدی فقط برای دعوت‌کننده، یک بار به‌ازای هر مشتری دعوت‌شده و بدون سقف تعداد، با نخستین تحویل موفق سفارش تسویه‌شده و بدون بازپرداخت قبلی، حتی با قیمت قطعی صفر. ترتیب ایجاد سفارش‌ها و بازپرداخت بعدی اثری بر پاداش ندارد.
+_Avoid_: `بازگشت وجه`
+
+**Principal Researcher Name**:
+The required full name of the lead researcher on a research project, who need not be the Customer. The Customer retains ownership, payment and Revision rights.
+_Avoid_: `Student Name`
+_Persian equivalent term_: **نام و نام خانوادگی پژوهشگر اصلی**
+نام کامل و الزامی پژوهشگر اصلی طرح که لزوماً خود مشتری نیست. مالکیت سفارش، پرداخت و حق بازنگری همچنان با مشتری است.
+_Avoid_: `نام دانشجو`
+
+**Other Researcher Names**:
+Optional full names of additional researchers on a research project, conferring no Order access.
+_Avoid_: `Advisor Names`
+_Persian equivalent term_: **نام سایر پژوهشگران**
+نام و نام خانوادگی اختیاری سایر پژوهشگران طرح که برای آنان دسترسی به سفارش ایجاد نمی‌کند.
+_Avoid_: `نام مشاوران`
+
+**Declaration**:
+The terms the Customer accepts separately before creating each Draft, not again when resuming it.
+_Avoid_: `Registration`
+_Persian equivalent term_: **اقرارنامه**
+متنی که مشتری پیش از ایجاد هر پیش‌نویس جداگانه می‌پذیرد و برای ادامهٔ همان پیش‌نویس نیازی به پذیرش دوبارهٔ آن نیست.
+_Avoid_: `ثبت‌نام`
+
+**Discount Reservation**:
+Exclusive claim on a Discount Code at Quote until Deposit satisfaction, even past expiry. Cancellation before that point releases the code; afterwards it remains spent.
+_Avoid_: `Redemption`
+_Persian equivalent term_: **رزرو کد تخفیف**
+حق انحصاری سفارش بر کد از لحظهٔ قطعی شدن قیمت تا تکمیل پیش‌پرداخت، حتی پس از انقضای کد. لغو پیش از این مرحله کد را آزاد می‌کند؛ پس از آن کد مصرف‌شده باقی می‌ماند.
+_Avoid_: `مصرف کد`
+
+**Discount Amount**:
+The code percentage of the Base Price rounded up to a whole Star, capped at the Base Price. The Rush surcharge is excluded.
+_Avoid_: `Wallet credit`
+_Persian equivalent term_: **مبلغ تخفیف**
+حاصل اعمال درصد کد بر قیمت پایه با گرد کردن رو به بالا به ستارهٔ کامل، حداکثر تا سقف قیمت پایه. هزینهٔ فوریت مشمول تخفیف نیست.
+_Avoid_: `اعتبار کیف پول`
+
+**Discount Expiry**:
+The optional instant from which a code cannot be newly reserved, in Tehran time. A date alone includes the entire specified day.
+_Avoid_: `Reservation timeout`
+_Persian equivalent term_: **انقضای کد تخفیف**
+زمان اختیاری پایان امکان رزرو جدید کد به وقت تهران. در صورت تعیین تاریخ بدون ساعت، کد تا پایان همان روز معتبر است.
+_Avoid_: `پایان رزرو`
+
+**Wallet Reservation**:
+If selected, the maximum available credit up to the discounted price including Rush, held exclusively at Quote and spent upon Deposit satisfaction. Cancellation releases reserved credit or restores spent credit once; a Payment refund alone does neither.
+_Avoid_: `undefined`
+_Persian equivalent term_: **رزرو اعتبار کیف پول**
+در صورت انتخاب کیف پول، بیشترین اعتبار در دسترس تا سقف قیمت پس از تخفیف با احتساب فوریت که هنگام قطعی شدن قیمت برای همان سفارش کنار گذاشته می‌شود و با تکمیل پیش‌پرداخت به مصرف می‌رسد. لغو سفارش اعتبار رزروشده را آزاد یا اعتبار مصرف‌شده را یک بار برمی‌گرداند؛ بازپرداخت به‌تنهایی چنین اثری ندارد.
+_Avoid_: `undefined`
