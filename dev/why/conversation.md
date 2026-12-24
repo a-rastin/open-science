@@ -288,3 +288,36 @@ earlier suites document.
 **Reason:** a quoted Draft has a frozen Quote, so allowing a Degree switch would either reprice an agreed Order or leave a Quote for the wrong Degree; guarding both the button and the callback stops a stale switch action that predates the Quote from bypassing the hidden action. Reusing Degree selection keeps the Pricing recheck, conversation/Draft locks, and offer invalidation in one path instead of adding a second mutation that could skip them. Routing to the first gap preserves answers as the specification requires, and issuing a fresh offer UUID retires the previous Price Offer even at equal totals because older buttons must not bind its replacement. Moving the conversation through `degree` and then to the next step also makes older Degree and Rush callbacks stale, so a stale click cannot restore the forfeited selection.
 
 **Rejected alternative:** add a separate direct Degree mutation outside the Degree prompt, allow switching a quoted Draft and re-quote it, or restart intake from University. A separate mutation bypasses the selection rechecks and lock flow; switching a quoted Draft breaks the frozen Quote; restarting intake forces the Customer to repeat preserved answers.
+
+## Pending offers record their Degree and recheck it under the Order lock before price comparison
+
+**Id:** 00905a8e-e09c-4e03-b66a-5f6d8f1bd418
+**Type:** decision
+**Status:** active
+**Evidence:** inferred
+**Source:** dev/specs/spec-11.md Implementation Decisions ("Edits and selection"); dev/tickets/spec-09/ticket-07.md; `src/db/migrations/0005_conversation_offer_degree.sql`; `src/app/adapters/postgres.ts` (`createConversationStore.get`, `lock`, `save`); `src/app/operations/index.ts` (`Conversation`, `askRushOffer`, `chooseRush`); `src/modules/ordering/index.ts` (`Orders.choose`); tests/tdd/spec-09-ticket-07-test-01.ts; commits 2b12982 and ed2ba7e
+**Revisit when:** the pending offer no longer records the Degree it was priced for, Degree cannot change while an offer is pending, or Orders owns the current offer ID directly
+
+Migration 0005 adds a nullable `offer_degree` column to `bot_conversations`, and
+`Conversation`/`save` accept an optional `offerDegree` so legacy rows and earlier
+conversation fakes remain valid. `askRushOffer` stores the owned Draft's Degree with the
+offer UUID and version, and a changed-price replacement stores the current Degree. Before
+comparing totals, `chooseRush` treats a stored `offerDegree` that differs from the Draft's
+saved Degree as stale, and passes it as `expectedDegree` to `Orders.choose`, which
+re-checks it against the locked Order and throws `STALE_OFFER`; the stale path changes no
+conversation, Draft, or invoice. Rows without `offerDegree` skip the guard.
+
+**Reason:** an Offer is priced for one Degree, and the Draft's Degree can change after the
+prompt was sent. Keeping the offered Degree with the pending offer lets a stale button be
+rejected before `Pricing.bind` even when the old and new Degree pairs overlap or both reach
+zero surcharge, where the two-total comparison alone would not force a re-choice. Re-checking
+inside `Orders.choose` closes the window between the Operations read and the Order lock, and
+returning stale without writing leaves a newer offer or invoice in place. The optional field
+preserves earlier fakes and legacy conversation rows during the spec-11 rollout.
+
+**Rejected alternative:** rely only on the conversation step and offer UUID, compare totals
+without an expected Degree, or check the Degree only in Operations. Step and offer UUID reject
+offers retired through a switch, but another write that changes the Draft's Degree while the
+pending offer row still matches would slip through; pair-only comparison cannot distinguish
+Degrees with equal totals; an Operations-only check races a Degree change committed before the
+Order lock is taken.

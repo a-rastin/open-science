@@ -33,7 +33,7 @@ name: index
 ## C
 
 - [configuration.md](configuration.md) — required `LOG_LEVEL` versus spec-07 user story 3's promised default (open conflict)
-- [conversation.md](conversation.md) — resume from Order fields, menu interception during intake, atomic conversation clear on cancellation, Manager Draft-reference lookup, optional pending-offer persistence with pair/Draft validation, offer-UUID Rush buttons with stale/foreign callback rejection, shop Draft-first resumption before the full-pause guard, duplicate declaration reuse keyed by the conversation's Draft reference under a lock, price-shape-selected University/Degree/Major/Title prompt copy, Degree-selection rechecks that refresh a disabled keyboard under conversation and Draft locks, and Degree switches only on unquoted Drafts preserving answers while retiring prior offers
+- [conversation.md](conversation.md) — resume from Order fields, menu interception during intake, atomic conversation clear on cancellation, Manager Draft-reference lookup, optional pending-offer persistence with pair/Draft validation, offer-UUID Rush buttons with stale/foreign callback rejection, shop Draft-first resumption before the full-pause guard, duplicate declaration reuse keyed by the conversation's Draft reference under a lock, price-shape-selected University/Degree/Major/Title prompt copy, Degree-selection rechecks that refresh a disabled keyboard under conversation and Draft locks, Degree switches only on unquoted Drafts preserving answers while retiring prior offers, and pending offers that record their Degree and recheck it under the Order lock before price comparison
 
 ## D
 
