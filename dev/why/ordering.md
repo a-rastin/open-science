@@ -401,35 +401,40 @@ the domain module would cross the module/adapter boundary and duplicate how othe
 receive transaction scopes. Leaving publication without a seam and relying on individual
 repository calls would not hold the lock and insert/advance atomically.
 
-## Price binding compares the displayed pair against the latest version
+## Price binding compares the displayed pair against the applicable Degree pricing
 
 **Id:** c04d4de4-257d-4de1-81cc-1f3efb80074f
 **Type:** decision
 **Status:** active
 **Evidence:** inferred
-**Source:** dev/specs/spec-08.md "Customer choice and binding"; dev/tickets/spec-08/ticket-05.md; `src/modules/ordering/index.ts` (`Pricing.options`, `Pricing.bind`, `optionsFromVersion`, `boundQuote`); `src/app/operations/index.ts` (`chooseRush`); tests/tdd/spec-08-ticket-05-test-02.ts; commit 400ae7f
-**Revisit when:** the prompt stops showing both Standard and Rush totals, or binding is allowed to use a version other than the current one
+**Source:** dev/specs/spec-08.md "Customer choice and binding"; dev/specs/spec-09.md Implementation Decisions ("Price Offer and Quote"); dev/tickets/spec-08/ticket-05.md and dev/tickets/spec-09/ticket-06.md; `src/modules/ordering/index.ts` (`Pricing.options`, `Pricing.bind`, `resolveDegreeOptions`, `optionsFromVersion`, `boundQuote`); `src/app/operations/index.ts` (`chooseRush`); tests/tdd/spec-08-ticket-05-test-02.ts, tests/tdd/spec-09-ticket-06-test-01.ts; commits 400ae7f and af29d0f
+**Revisit when:** the prompt stops showing both Standard and Rush totals, or binding is allowed to use pricing other than the Degree's applicable pair
 
-`Pricing.options(degree)` returns the current `version`, `standard` total, and `rushTotal` in one read.
-`Pricing.bind(degree, shownVersion, rush)` locks the current price pointer, reloads the stored
-`shownVersion` row, rebuilds its Standard and Rush totals from that immutable row and the Order's
-Degree, and compares only those two totals with the current pair. If either differs it returns
-`{ kind: "changed", options: currentOptions }`; otherwise it returns `{ kind: "bound", value }`
-with `quoteVersion = current.version` taken from the **current** options even when `shownVersion`
-is older. A missing current pointer throws `PRICING_UNAVAILABLE`; a missing shown-version row is
-treated as changed, not as an error.
+`Pricing.options(degree)` resolves the applicable source version and returns its `version`,
+`standard` total, and `rushTotal` in one read: the current pointer version for an enabled Degree,
+or the latest enabled historical version at or before the pointer for a saved disabled Degree.
+`Pricing.bind(degree, shownVersion, rush)` locks the current price pointer, resolves the same
+applicable pair, reloads the stored `shownVersion` row, rebuilds its Standard and Rush totals from
+that immutable row and the Order's Degree, and compares only those two totals with the applicable
+pair. If either differs it returns `{ kind: "changed", options: currentOptions }`; otherwise it
+returns `{ kind: "bound", value }` with `quoteVersion = options.version` taken from the
+**applicable** options even when `shownVersion` is older. A missing current pointer or required
+history throws `PRICING_UNAVAILABLE`; a missing shown-version row is treated as changed, not as
+an error.
 
 **Reason:** what the Customer chose is the pair of totals shown on the prompt. A publication that
 changes only the Revision Fee or the other Degree's base still creates a new version without
 changing this Order's pair, so rejecting every version mismatch would force needless re-choices,
-while binding the latest version keeps "the explicit choice, current version, total" consistent.
-Reconstructing the shown pair from the stored version instead of trusting callback or cached
-amounts is what lets the comparison notice a surcharge change even when the Customer chose the
-unchanged Standard option. Changed is returned as a result rather than thrown because the caller
-must commit a replacement offer and both totals in the same transaction; throwing would roll back
-that replacement. Operations catches `PRICING_UNAVAILABLE` on preview or binding, sends the
-Persian unavailable message, and leaves the Draft, pending offer, and invoice work unset rather
-than falling back to initial rates.
+while binding the applicable version keeps "the explicit choice, applicable version, total"
+consistent. Saved disabled Degrees use their last enabled rates rather than a disabled
+publication's new rates, and recording that source version on the frozen Quote lets history
+explain it. Reconstructing the shown pair from the stored version instead of trusting callback or
+cached amounts is what lets the comparison notice a surcharge change even when the Customer chose
+the unchanged Standard option. Changed is returned as a result rather than thrown because the
+caller must commit a replacement offer and both totals in the same transaction; throwing would
+roll back that replacement. Operations catches `PRICING_UNAVAILABLE` on preview or binding, sends
+the Persian unavailable message, and leaves the Draft, pending offer, and invoice work unset
+rather than falling back to initial rates.
 
 **Rejected alternative:** bind only when `shownVersion === current.version`, forcing a new prompt
 on any publication, or throw a domain error on change. Rejected because unrelated price changes
@@ -616,3 +621,18 @@ Drafts while paused.
 **Reason:** free-text Majors must not be restricted by the old medical catalogue, but existing Drafts and Orders still store legacy catalogue codes and earlier spec-02 tests assert the legacy Degree-to-Major validation under static two-Degree pricing. Selecting the validation shape from current pricing keeps earlier seams and stored codes valid while the expanded flow accepts arbitrary text and renders legacy codes with their Persian labels until the cutover conversion rewrites them; mapping only own keys prevents arbitrary text that happens to match an Object prototype name from being displayed as inherited data. Trimming in `Orders.updateDraft` enforces the trimmed-text invariant for every caller and matches the database check, and counting code points instead of UTF-16 units accepts supplementary characters as the spec requires. Treating a missing price pointer as expanded validation is inferred to keep text saves from reapplying retired catalogue rules when pricing is unknown, while pricing-dependent operations still fail closed with `PRICING_UNAVAILABLE`.
 
 **Rejected alternative:** reject all non-catalogue Majors until every legacy row is converted, replace the legacy validation unconditionally, or rewrite legacy Major codes during this ticket. Keeping catalogue validation blocks every nonmedical Major and conflicts with the spec-09 flow; removing the legacy branch breaks spec-02 characterization tests and static two-Degree Pricing; converting stored values belongs to ticket-08's stopped-writer cutover with a verified backup, so ticket-05 expands the schema and display compatibility and leaves conversion to that migration.
+
+## Saved disabled Degree pricing resolves from the latest enabled historical version
+
+**Id:** 6aad7a69-5ddd-4cd9-8c84-6293a112d9a7
+**Type:** decision
+**Status:** active
+**Evidence:** inferred
+**Source:** dev/specs/spec-09.md Implementation Decisions ("Price Offer and Quote") and Testing Decisions; dev/system-design.md §7 ("Applicable version"); dev/tickets/spec-09/ticket-06.md; `src/modules/ordering/index.ts` (`degreeEnabledInVersion`, `resolveDegreeOptions`, `Pricing.options`, `Pricing.bind`, `Pricing.assessRevisionFee`); tests/tdd/spec-09-ticket-06-test-01.ts, tests/tdd/spec-09-ticket-06-test-02.ts, tests/tdd/spec-09-ticket-06-test-04.ts; commit af29d0f
+**Revisit when:** saved Drafts start storing their own price snapshot, disabled Degrees are repriced to current rates, or history rows can be rewritten or deleted
+
+For an enabled Degree in the pointer version, `resolveDegreeOptions(pointer, degree)` uses that pointer row. For a saved Degree disabled in the pointer row, it scans `listVersions()` for rows at or below the pointer where that Degree's enabled flag is true, takes the highest version, and reads both base and surcharge from that single row. `degreeEnabledInVersion` counts an unexpanded legacy row as enabling only the two legacy Degrees, so a legacy row cannot supply an expanded Degree's base or act as an enabled historical match for it. `Pricing.options` and `Pricing.bind` both take the pointer `FOR SHARE` when available and call this resolver; the bound Quote records the resolver's source version, not necessarily the pointer version. A missing pointer, source version, or valid base throws `PRICING_UNAVAILABLE`. `Pricing.assessRevisionFee` still reads only the current pointer row.
+
+**Reason:** resting a saved selection on a paused Degree must keep the last advertised enabled rates instead of repricing it from the disabled publication, while a re-enabled Degree returns to current rates. Taking base and surcharge from the same historical row prevents a mixed pair such as the old base with the new surcharge, and choosing the latest enabled version at or below the pointer preserves rate changes made while the Degree was still enabled without adding a snapshot field or migrating Drafts saved earlier. Failing closed avoids fabricating an offer or obligation when required history is absent. Locking the pointer while reading history keeps pointer selection and the historical list coherent against a concurrent publication. Keeping Revision Fee assessment on the current row means new fees follow the live fee even during a full pause, separate from a saved selection's offer rates.
+
+**Rejected alternative:** price a disabled saved Degree from the current disabled row, combine the newest base with the newest surcharge from different versions, snapshot the price version on the Draft at selection, or fall back to defaults when history is absent. Current-row pricing would reprice saved Drafts whenever a Manager disables a Degree with new rates; per-field lookup can produce a pair that was never published; a Draft snapshot needs persisted state and would freeze rates earlier than the pause policy allows; defaults fabricate offers and obligations.
